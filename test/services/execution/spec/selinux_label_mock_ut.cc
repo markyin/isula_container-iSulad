@@ -12,7 +12,7 @@
  * Create: 2020-02-14
  * Description: provide selinux label unit test
  ******************************************************************************/
-
+#include "selinux_label.h"
 #include "selinux_label.h"
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
