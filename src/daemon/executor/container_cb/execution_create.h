@@ -27,6 +27,7 @@ extern "C" {
 #endif
 
 int container_create_cb(const container_create_request *request, container_create_response **response);
+int container_restore_cb(const container_create_request *request, container_create_response **response);
 
 #ifdef __cplusplus
 }

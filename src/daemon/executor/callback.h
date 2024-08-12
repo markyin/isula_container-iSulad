@@ -269,10 +269,12 @@ typedef struct {
 
     int (*update_network_settings)(const container_update_network_settings_request *request,
                                    container_update_network_settings_response **response);
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     int (*checkpoint)(const container_checkpoint_request *request,
                       container_checkpoint_response **response);
-#endif /* ENABLE_CRI_API_V1 */
+    int (*restore)(const container_create_request *request,
+                      container_create_response **response);                  
+// #endif /* ENABLE_CRI_API_V1 */
 } service_container_callback_t;
 
 typedef struct {

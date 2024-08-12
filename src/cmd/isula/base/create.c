@@ -683,6 +683,10 @@ error_out:
     return NULL;
 }
 
+isula_container_config_t *call_request_pack_custom_conf(const struct client_arguments *args) {
+    return request_pack_custom_conf(args);
+}
+
 static int request_pack_host_ns_change_files(const struct client_arguments *args, isula_host_config_t *hostconfig)
 {
     int ret = 0;
@@ -1760,7 +1764,7 @@ int cmd_create_main(int argc, const char **argv)
         goto out;
     }
     printf("%s\n", g_cmd_create_args.name);
-    nret = EXIT_SUCCESS;
+    nret = EXIT_SUCCESS;   
 out:
     exit(nret);
 }

@@ -74,6 +74,9 @@ typedef struct {
     int (*rename)(const struct isula_rename_request *request, struct isula_rename_response *response, void *arg);
     int (*resize)(const struct isula_resize_request *request, struct isula_resize_response *response, void *arg);
     int (*logs)(const struct isula_logs_request *request, struct isula_logs_response *response, void *arg);
+    
+    int (*checkpoint)(const struct isula_checkpoint_request *request, struct isula_checkpoint_response *response, void *arg);
+    int (*restore)(const struct isula_restore_request *request, struct isula_restore_response *response, void *arg);
 } container_ops;
 
 typedef struct {

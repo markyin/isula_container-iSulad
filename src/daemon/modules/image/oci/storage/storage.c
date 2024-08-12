@@ -2016,7 +2016,7 @@ char *storage_rootfs_get_dir()
     return rootfs_store_get_data_dir();
 }
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
 int storage_tar_diff_files(const char *id, const char *target_file, const char *rootpath)
 {
     int ret = 0;
@@ -2037,4 +2037,4 @@ int storage_tar_diff_files(const char *id, const char *target_file, const char *
     free_container_inspect_graph_driver(graph_driver);
     return ret;
 }
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */

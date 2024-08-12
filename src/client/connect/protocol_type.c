@@ -1304,6 +1304,65 @@ void isula_export_response_free(struct isula_export_response *response)
     free(response);
 }
 
+/* isula checkpoint request free */
+void isula_checkpoint_request_free(struct isula_checkpoint_request *request)
+{
+    if (request == NULL) {
+        return;
+    }
+
+    free(request->name);
+    request->name = NULL;
+
+    free(request->target_file);
+    request->target_file = NULL;
+
+    free(request);
+}
+
+/* isula checkpoint response free */
+void isula_checkpoint_response_free(struct isula_checkpoint_response *response)
+{
+    if (response == NULL) {
+        return;
+    }
+
+    free(response->errmsg);
+    response->errmsg = NULL;
+
+    free(response);
+}
+
+/* isula restore request free */
+void isula_restore_request_free(struct isula_restore_request *request)
+{
+    if (request == NULL) {
+        return;
+    }
+
+    free(request->container_spec_json);
+    request->container_spec_json = NULL;
+
+    free(request->target_file);
+    request->target_file = NULL;
+
+    free(request);
+}
+
+/* isula restore response free */
+void isula_restore_response_free(struct isula_restore_response *response)
+{
+    if (response == NULL) {
+        return;
+    }
+
+    free(response->errmsg);
+    response->errmsg = NULL;
+    
+
+    free(response);
+}
+
 /* isula rename request free */
 void isula_rename_request_free(struct isula_rename_request *request)
 {

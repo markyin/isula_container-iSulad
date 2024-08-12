@@ -102,9 +102,9 @@ struct bim_ops {
 #ifdef ENABLE_IMAGE_SEARCH
     int (*search_image)(const im_search_request *request, imagetool_search_result **results);
 #endif
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     int (*tar_diff_files)(const char *id, const char *target_file, const char *rootpath);
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */
 };
 
 struct bim {
@@ -168,9 +168,9 @@ static const struct bim_ops g_embedded_ops = {
 #ifdef ENABLE_IMAGE_SEARCH
     .search_image = NULL,
 #endif
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     .tar_diff_files = NULL,
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */
 };
 #endif
 
@@ -209,9 +209,9 @@ static const struct bim_ops g_oci_ops = {
 #ifdef ENABLE_IMAGE_SEARCH
     .search_image = oci_search,
 #endif
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     .tar_diff_files = oci_tar_diff_files,
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */
 };
 #endif
 
@@ -250,9 +250,9 @@ static const struct bim_ops g_ext_ops = {
 #ifdef ENABLE_IMAGE_SEARCH
     .search_image = NULL,
 #endif
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     .tar_diff_files = NULL,
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */
 };
 
 static const struct bim_type g_bims[] = {
@@ -2410,7 +2410,7 @@ out:
 }
 #endif
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
 void free_im_tar_diff_files_request(im_tar_diff_files_request *ptr)
 {
     if (ptr == NULL) {
@@ -2472,4 +2472,4 @@ out:
     bim_put(bim);
     return ret;
 }
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */

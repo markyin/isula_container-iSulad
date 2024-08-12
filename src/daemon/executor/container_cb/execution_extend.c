@@ -1602,7 +1602,7 @@ pack_response:
     return (cc == ISULAD_SUCCESS) ? 0 : -1;
 }
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
 static int prepare_checkpoint_path(const char *id, char **checkpoint_target_path, char **checkpoint_image_path)
 {
     const char *isulad_tmpdir_env = NULL;
@@ -1883,7 +1883,7 @@ pack_response:
     isula_libutils_free_log_prefix();
     return (cc == ISULAD_SUCCESS) ? 0 : -1;
 }
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */
 
 void container_extend_callback_init(service_container_callback_t *cb)
 {
@@ -1894,7 +1894,7 @@ void container_extend_callback_init(service_container_callback_t *cb)
     cb->events = container_events_cb;
     cb->export_rootfs = container_export_cb;
     cb->resize = container_resize_cb;
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     cb->checkpoint = container_checkpoint_cb;
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */
 }

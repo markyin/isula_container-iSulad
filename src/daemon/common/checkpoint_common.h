@@ -15,7 +15,7 @@
 #ifndef DAEMON_CHECKPOINT_COMMON_H
 #define DAEMON_CHECKPOINT_COMMON_H
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -37,6 +37,6 @@ int untar_checkpoint_files(const char *image_path, const char *root_dir, char **
 }
 #endif
 
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */
 
 #endif

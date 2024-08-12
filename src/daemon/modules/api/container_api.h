@@ -285,12 +285,12 @@ bool container_is_in_gc_progress(const char *id);
 
 int container_module_init(void);
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
 static inline bool is_sandbox_container(container_sandbox_info *sandbox)
 {
     return sandbox != NULL && sandbox->is_sandbox_container;
 }
-#endif
+// #endif
 
 #if defined(__cplusplus) || defined(c_plusplus)
 }

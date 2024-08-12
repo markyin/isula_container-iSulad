@@ -42,6 +42,8 @@
 #include "info.h"
 #include "stats.h"
 #include "export.h"
+#include "checkpoint.h"
+#include "restore.h"
 #include "cp.h"
 #include "top.h"
 #include "pull.h"
@@ -179,6 +181,14 @@ struct command g_commands[] = {
     {
         // `export` sub-command
         "export", false, cmd_export_main, g_cmd_export_desc, NULL, &g_cmd_export_args
+    },
+    {
+        // `checkpoint` sub-command
+        "checkpoint", false, cmd_checkpoint_main, g_cmd_checkpoint_desc, NULL, &g_cmd_checkpoint_args
+    },
+    {
+        // `restore` sub-command
+        "restore", false, cmd_restore_main, g_cmd_restore_desc, NULL, &g_cmd_restore_args
     },
     {
         // `top` sub-command

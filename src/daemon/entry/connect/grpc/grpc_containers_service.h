@@ -92,6 +92,10 @@ public:
 
     Status Export(ServerContext *context, const containers::ExportRequest *request, containers::ExportResponse *reply) override;
 
+    Status Checkpoint(ServerContext *context, const containers::CheckpointRequest *request, containers::CheckpointResponse *reply) override;
+    
+    Status Restore(ServerContext *context, const containers::RestoreRequest *request, containers::RestoreResponse *reply) override;
+
     Status RemoteStart(ServerContext *context,
                        ServerReaderWriter<containers::RemoteStartResponse, containers::RemoteStartRequest> *stream) override;
 
