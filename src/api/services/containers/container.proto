@@ -123,8 +123,8 @@ service ContainerService {
     rpc Attach(stream AttachRequest) returns (stream AttachResponse);
     rpc Restart(RestartRequest) returns (RestartResponse);
     rpc Export(ExportRequest) returns (ExportResponse);
-	rpc Checkpoint(CheckpointRequest) returns (CheckpointResponse);
-	rpc Restore(RestoreRequest) returns (RestoreResponse);
+    rpc Checkpoint(CheckpointRequest) returns (CheckpointResponse);
+    rpc Restore(RestoreRequest) returns (RestoreResponse);
     rpc CopyFromContainer(CopyFromContainerRequest) returns (stream CopyFromContainerResponse);
     rpc CopyToContainer(stream CopyToContainerRequest) returns (stream CopyToContainerResponse);
     rpc Rename(RenameRequest) returns (RenameResponse);
