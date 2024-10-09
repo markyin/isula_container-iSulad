@@ -18,7 +18,7 @@
 #        clone https://github.com/containers/container-selinux.git
 #        make install
 #        make install-policy
-# 3. reference the perpare_selinux_environment function to set selinux context for some dirctory
+# 3. reference the perpare_selinux_environment function to set selinux context for some directory
 # 4. restart daemon with --selinux-enabled
 
 #######################################################################
