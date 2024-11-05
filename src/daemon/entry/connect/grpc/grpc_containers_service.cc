@@ -42,6 +42,8 @@
 #include "rename_service.h"
 #include "top_service.h"
 #include "export_service.h"
+#include "checkpoint_service.h"
+#include "restore_service.h"
 #include "update_service.h"
 #include "stats_service.h"
 #include "resize_service.h"
@@ -683,6 +685,18 @@ Status ContainerServiceImpl::Export(ServerContext *context, const ExportRequest 
 {
     auto exportService = ContainerExportService();
     return SpecificServiceRun<ExportRequest, ExportResponse>(exportService, context, request, reply);
+}
+
+Status ContainerServiceImpl::Checkpoint(ServerContext *context, const CheckpointRequest *request, CheckpointResponse *reply)
+{
+    auto checkpointService = ContainerCheckpointService();
+    return SpecificServiceRun<CheckpointRequest, CheckpointResponse>(checkpointService, context, request, reply);
+}
+
+Status ContainerServiceImpl::Restore(ServerContext *context, const RestoreRequest *request, RestoreResponse *reply)
+{
+    auto restoreService = ContainerRestoreService();
+    return SpecificServiceRun<RestoreRequest, RestoreResponse>(restoreService, context, request, reply);
 }
 
 Status ContainerServiceImpl::Rename(ServerContext *context, const RenameRequest *request, RenameResponse *reply)

@@ -26,7 +26,7 @@
 #include "utils.h"
 #include "util_archive.h"
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
 
 #define CHECKPOINT_CONFIG_FILE_LEN  4 
 /* These files will be sent to new container. */
@@ -120,4 +120,4 @@ int untar_checkpoint_files(const char *image_path, const char *root_dir, char **
     return 0;
 }
 
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */

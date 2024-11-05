@@ -1389,6 +1389,72 @@ out:
     free_container_export_response(cresponse);
 }
 
+/* evhtp send checkpoint response */
+static void evhtp_send_checkpoint_response(evhtp_request_t *req, container_checkpoint_response *response, int rescode)
+{
+    parser_error err = NULL;
+    struct parser_context ctx = { OPT_GEN_SIMPLIFY, 0 };
+    char *resp_str = NULL;
+
+    if (response == NULL) {
+        ERROR("Responded information is null");
+        evhtp_send_reply(req, RESTFUL_RES_ERROR);
+        goto out;
+    }
+
+    resp_str = container_checkpoint_response_generate_json(response, &ctx, &err);
+    if (resp_str == NULL) {
+        ERROR("Failed to generate checkpoint request json, err: %s", err);
+        evhtp_send_reply(req, RESTFUL_RES_ERROR);
+        goto out;
+    }
+
+    evhtp_send_response(req, resp_str, rescode);
+
+out:
+    free(err);
+    free(resp_str);
+}
+
+/* rest checkpoint cb */
+static void rest_checkpoint_cb(evhtp_request_t *req, void *arg)
+{
+    int tret;
+    service_executor_t *cb = NULL;
+    container_checkpoint_request *crequest = NULL;
+    container_checkpoint_response *cresponse = NULL;
+
+    prctl(PR_SET_NAME, "Contcheckpoint");
+
+    // only deal with post request
+    if (evhtp_request_get_method(req) != htp_method_POST) {
+        ERROR("Only deal with post request");
+        evhtp_send_reply(req, RESTFUL_RES_NOTIMPL);
+        return;
+    }
+
+    cb = get_service_executor();
+    if (cb == NULL || cb->container.checkpoint == NULL) {
+        ERROR("Unimplemented callback: checkpoint()");
+        evhtp_send_reply(req, RESTFUL_RES_NOTIMPL);
+        return;
+    }
+
+    tret = action_request_from_rest(req, (void **)&crequest, ContainerServiceCheckpoint);
+    if (tret < 0) {
+        ERROR("Bad request");
+        evhtp_send_reply(req, RESTFUL_RES_SERVERR);
+        goto out;
+    }
+
+    (void)cb->container.checkpoint(crequest, &cresponse);
+    evhtp_send_checkpoint_response(req, cresponse, RESTFUL_RES_OK);
+
+out:
+    free_container_checkpoint_request(crequest);
+    free_container_checkpoint_response(cresponse);
+}
+
 /* evhtp send pause response */
 static void evhtp_send_pause_response(evhtp_request_t *req, container_pause_response *response, int rescode)
 {
@@ -1777,6 +1843,10 @@ static int rest_register_containers_manage_handler(evhtp_t *htp)
     }
     if (evhtp_set_cb(htp, ContainerServiceExport, rest_export_cb, NULL) == NULL) {
         ERROR("Failed to register export callback");
+        return -1;
+    }
+    if (evhtp_set_cb(htp, ContainerServiceCheckpoint, rest_checkpoint_cb, NULL) == NULL) {
+        ERROR("Failed to register checkpoint callback");
         return -1;
     }
     if (evhtp_set_cb(htp, ContainerServiceRename, rest_rename_cb, NULL) == NULL) {

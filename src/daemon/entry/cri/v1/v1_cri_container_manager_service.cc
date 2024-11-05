@@ -775,6 +775,11 @@ std::string ContainerManagerService::CreateContainer(const std::string &podSandb
          */
         DEBUG("%s is a file. Assuming it is a checkpoint archive", containerConfig.image().image().c_str());
         request = GenerateCreateContainerRequestRestore(podSandboxID, containerConfig, podSandboxConfig, error);
+        if (request == nullptr) {
+            ERROR("Failed to generate restore request: %s for creating container", podSandboxID.c_str());
+            error.Errorf("Failed to generate restore request: %s for creating container", podSandboxID.c_str());
+            return response_id;
+        }
     } else {
         sandbox = sandbox::SandboxManager::GetInstance()->GetSandbox(podSandboxID);
         if (sandbox == nullptr) {

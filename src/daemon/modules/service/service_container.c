@@ -921,9 +921,9 @@ static int do_start_container(container_t *cont, const char *console_fifos[], bo
     }
 #endif
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     if (!cont->restore) {
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */
         if (runtime_create(id, runtime, &create_params) != 0) {
             ret = -1;
             goto close_exit_fd;
@@ -945,7 +945,7 @@ static int do_start_container(container_t *cont, const char *console_fifos[], bo
         }
 
         ret = runtime_start(id, runtime, &start_params, pid_info);
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     } else {
         checkpoint_path = get_checkpoint_path(cont->restore_archive, &restore_target);
         if (checkpoint_path == NULL) {
@@ -959,7 +959,7 @@ static int do_start_container(container_t *cont, const char *console_fifos[], bo
         }
         clean_checkpoint_files(restore_target);
     }
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */
     if (ret == 0) {
         if (do_post_start_on_success(id, runtime, pidfile, exit_fifo_fd, pid_info) != 0) {
             ERROR("Failed to do post start on runtime start success");

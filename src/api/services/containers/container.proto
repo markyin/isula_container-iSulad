@@ -123,6 +123,8 @@ service ContainerService {
     rpc Attach(stream AttachRequest) returns (stream AttachResponse);
     rpc Restart(RestartRequest) returns (RestartResponse);
     rpc Export(ExportRequest) returns (ExportResponse);
+	rpc Checkpoint(CheckpointRequest) returns (CheckpointResponse);
+	rpc Restore(RestoreRequest) returns (RestoreResponse);
     rpc CopyFromContainer(CopyFromContainerRequest) returns (stream CopyFromContainerResponse);
     rpc CopyToContainer(stream CopyToContainerRequest) returns (stream CopyToContainerResponse);
     rpc Rename(RenameRequest) returns (RenameResponse);
@@ -412,6 +414,38 @@ message ExportResponse {
 	string id = 1;
 	uint32 cc = 2;
 	string errmsg = 3;
+}
+
+message CheckpointRequest {
+	string id = 1;
+	string target_file = 2;
+	bool keep_running = 3;
+}
+
+message CheckpointResponse {
+	string id = 1;
+	uint32 cc = 2;
+	string errmsg = 3;
+}
+
+message RestoreRequest {
+	string restore_archive = 1;
+	// string id = 1;
+	// string rootfs = 2;
+	// Image contains the reference of the image used to build the
+	// specification and snapshots for running this container.
+	//
+	// string image = 3;
+	// string runtime = 4;
+	// string hostconfig = 5;
+	string customconfig = 2;
+}
+
+message RestoreResponse {
+	string id = 1;
+	int32 pid = 2;
+	uint32 cc = 3;
+	string errmsg = 4;
 }
 
 message CopyFromContainerRequest {

@@ -193,7 +193,7 @@ static void cleanup_path(char *dir)
         return;
     }
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     __isula_auto_free char *criu_tmp_path = NULL;
     criu_tmp_path = util_path_join(cleanpath, CRIU_DIRECTORY);
     if (util_dir_exists(criu_tmp_path)) {
@@ -201,7 +201,7 @@ static void cleanup_path(char *dir)
             WARN("failed to remove directory %s", criu_tmp_path);
         }
     }
-#endif /* ENABLE_CRI_API_V1 */
+// #endif /* ENABLE_CRI_API_V1 */
 
     nret = util_scan_subdirs(cleanpath, walk_isulad_tmpdir_cb, NULL);
     if (nret != 0) {

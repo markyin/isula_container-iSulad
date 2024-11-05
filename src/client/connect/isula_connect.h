@@ -70,6 +70,10 @@ typedef struct {
     int (*wait)(const struct isula_wait_request *request, struct isula_wait_response *response, void *arg);
 
     int (*export_rootfs)(const struct isula_export_request *request, struct isula_export_response *response, void *arg);
+    // checkpoint
+    int (*checkpoint)(const struct isula_checkpoint_request *request, struct isula_checkpoint_response *response, void *arg);
+    int (*restore)(const struct isula_restore_request *request, struct isula_restore_response *response, void *arg);
+   
     int (*top)(const struct isula_top_request *request, struct isula_top_response *response, void *arg);
     int (*rename)(const struct isula_rename_request *request, struct isula_rename_response *response, void *arg);
     int (*resize)(const struct isula_resize_request *request, struct isula_resize_response *response, void *arg);

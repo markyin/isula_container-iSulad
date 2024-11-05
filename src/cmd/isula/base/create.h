@@ -21,6 +21,7 @@
 #include "client_arguments.h"
 #include "command_parser.h"
 #include "namespace.h"
+#include "isula_container_spec.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -578,6 +579,11 @@ int callback_log_opt(command_option_t *option, const char *value);
 int callback_annotation(command_option_t *option, const char *value);
 
 int cmd_create_main(int argc, const char **argv);
+
+int generate_container_config(const isula_container_config_t *custom_conf, char **container_config_str);
+
+#include "isula_container_spec.h"
+isula_container_config_t *call_request_pack_custom_conf(const struct client_arguments *args);
 
 #ifdef __cplusplus
 }

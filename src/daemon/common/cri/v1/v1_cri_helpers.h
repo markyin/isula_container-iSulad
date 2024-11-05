@@ -80,6 +80,16 @@ std::string CRISandboxerConvert(const std::string &runtime);
 void ApplySandboxSecurityContextToHostConfig(const runtime::v1::LinuxSandboxSecurityContext &context, host_config *hc,
                                              Errors &error);
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int load_checkpoint_config_files(const char *restore_archive, char **restore_target, oci_runtime_spec **ociconfig,
+                                      host_config **hostconfig, container_config_v2 **configv2, char **error);
+
+#ifdef __cplusplus
+}
+#endif
 auto LoadCheckpointConfigFiles(const std::string &image, char **restore_target, oci_runtime_spec **ociconfig,
                                host_config **hostconfig, container_config_v2 **configv2, Errors &error) -> int;
 

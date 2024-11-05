@@ -1608,6 +1608,133 @@ public:
     }
 };
 
+class ContainerCheckpoint : public ClientBase<ContainerService, ContainerService::Stub, isula_checkpoint_request, CheckpointRequest,
+    isula_checkpoint_response, CheckpointResponse> {
+public:
+    explicit ContainerCheckpoint(void *args)
+        : ClientBase(args)
+    {
+    }
+    ~ContainerCheckpoint() = default;
+
+    auto request_to_grpc(const isula_checkpoint_request *request, CheckpointRequest *grequest) -> int override
+    {
+        if (request == nullptr) {
+            return -1;
+        }
+
+        if (request->name != nullptr) {
+            grequest->set_id(request->name);
+        }
+        if (request->target_file != nullptr) {
+            grequest->set_target_file(request->target_file);
+        }
+        if (request->target_file != nullptr) {
+            grequest->set_keep_running(request->keep_running);
+        }
+
+        return 0;
+    }
+
+    auto response_from_grpc(CheckpointResponse *gresponse, isula_checkpoint_response *response) -> int override
+    {
+        response->server_errono = gresponse->cc();
+        if (!gresponse->errmsg().empty()) {
+            response->errmsg = util_strdup_s(gresponse->errmsg().c_str());
+        }
+
+        return 0;
+    }
+
+    auto check_parameter(const CheckpointRequest &req) -> int override
+    {
+        if (req.id().empty()) {
+            ERROR("Missing container name in the request");
+            return -1;
+        }
+
+        if (req.target_file().empty()) {
+            ERROR("Missing output file path in the request");
+            return -1;
+        }
+        return 0;
+    }
+
+    auto grpc_call(ClientContext *context, const CheckpointRequest &req, CheckpointResponse *reply) -> Status override
+    {
+        return stub_->Checkpoint(context, req, reply);
+    }
+};
+
+class ContainerRestore : public ClientBase<ContainerService, ContainerService::Stub, isula_restore_request, RestoreRequest,
+    isula_restore_response, RestoreResponse> {
+public:
+    explicit ContainerRestore(void *args)
+        : ClientBase(args)
+    {
+    }
+    ~ContainerRestore() = default;
+
+    auto request_to_grpc(const isula_restore_request *request, RestoreRequest *grequest) -> int override
+    {
+        if (request == nullptr) {
+            return -1;
+        }
+        if (request->target_file != nullptr) {
+            grequest->set_restore_archive(request->target_file);
+            // COMMAND_ERROR("restore arc: %s", grequest->restore_archive().c_str());
+        }
+        // if (request->runtime != nullptr) {
+        //     grequest->set_runtime(request->runtime);
+        // }
+        if (request->container_spec_json != nullptr) {
+            grequest->set_customconfig(request->container_spec_json);
+            // COMMAND_ERROR("cus conf: %s", grequest->customconfig().c_str());
+        }
+        // if (request->host_spec_json != nullptr) {
+        //     grequest->set_hostconfig(request->host_spec_json);
+        // }
+        return 0;
+    }
+
+    auto response_from_grpc(RestoreResponse *gresponse, isula_restore_response *response) -> int override
+    {
+        response->server_errono = gresponse->cc();
+        if (!gresponse->errmsg().empty()) {
+            response->errmsg = util_strdup_s(gresponse->errmsg().c_str());
+        }
+        if (!gresponse->id().empty()) {
+            response->id = util_strdup_s(gresponse->id().c_str());
+        }
+        return 0;
+    }
+
+    auto check_parameter(const RestoreRequest &req) -> int override
+    {
+        int nret = -1;
+
+        // if (req.rootfs().empty() && req.image().empty()) {
+        //     ERROR("Missing container rootfs or image arguments in the request");
+        //     return nret;
+        // }
+        // if (req.hostconfig().empty()) {
+        //     ERROR("Missing hostconfig in the request");
+        //     return nret;
+        // }
+        if (req.customconfig().empty()) {
+            COMMAND_ERROR("log init failed");
+            ERROR("Missing customconfig in the request");
+            return nret;
+        }
+        return 0;
+    }
+
+    auto grpc_call(ClientContext *context, const RestoreRequest &req, RestoreResponse *reply) -> Status override
+    {
+        return stub_->Restore(context, req, reply);
+    }
+};
+
 class ContainerUpdate : public ClientBase<ContainerService, ContainerService::Stub, isula_update_request, UpdateRequest,
     isula_update_response, UpdateResponse> {
 public:
@@ -2278,6 +2405,8 @@ auto grpc_containers_client_ops_init(isula_connect_ops *ops) -> int
     ops->container.events = container_func<isula_events_request, isula_events_response, ContainerEvents>;
     ops->container.inspect = container_func<isula_inspect_request, isula_inspect_response, ContainerInspect>;
     ops->container.export_rootfs = container_func<isula_export_request, isula_export_response, ContainerExport>;
+    ops->container.checkpoint = container_func<isula_checkpoint_request, isula_checkpoint_response, ContainerCheckpoint>;
+    ops->container.restore = container_func<isula_restore_request, isula_restore_response, ContainerRestore>;
     ops->container.copy_from_container =
         container_func<isula_copy_from_container_request, isula_copy_from_container_response, CopyFromContainer>;
     ops->container.copy_to_container =
