@@ -16,7 +16,7 @@
 
 ### Runtime
 
-`iSulad`支持多种容器runtime，包括lxc、runc和kata。
+`iSulad`支持多种容器runtime，包括lxc、runc和kata-runtime。
 
 #### lxc
 
@@ -28,7 +28,7 @@ runc是用GO语言编写的符合OCI标准的runtime，使用runc时要求其使
 
 #### kata-runtime
 
-kata-runtime是一个安全容器runtime，用于启动安全容器时使用。
+kata-runtime是一个安全容器runtime，用于启动安全容器。
 
 ### Image
 
