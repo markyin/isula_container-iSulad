@@ -22,11 +22,54 @@
 #include "callback.h"
 #include "network_plugin.h"
 #include "v1_cri_runtime_service_impl.h"
+#include "mailbox.h"
+#include "mailbox_message.h"
 
 using namespace CRIV1;
 
+static void *cri_container_topic_handler(void *context, void *arg)
+{
+    if (context == nullptr || arg == nullptr) {
+        ERROR("Invalid input arguments");
+        return nullptr;
+    }
+
+    auto v1runtimeService = static_cast<RuntimeV1RuntimeServiceImpl *>(context);
+    auto msg = static_cast<cri_container_message_t *>(arg);
+    return v1runtimeService->GenerateCRIContainerEvent(msg->container_id, msg->sandbox_id,
+                                                       static_cast<runtime::v1::ContainerEventType>(msg->type));
+}
+
+static void cri_container_topic_release(void *arg)
+{
+    if (arg == nullptr) {
+        return;
+    }
+
+    auto resp = static_cast<runtime::v1::ContainerEventResponse *>(arg);
+    delete resp;
+}
+
+grpc::Status RuntimeV1RuntimeServiceImpl::ToGRPCStatus(Errors &error)
+{
+    if (error.Empty()) {
+        return grpc::Status::OK;
+    }
+    if (error.GetMessage().find("Failed to find") != std::string::npos) {
+        return grpc::Status(grpc::StatusCode::NOT_FOUND, error.GetMessage());
+    }
+
+    // Attach exceeded timeout for lxc and Exec container error;exec timeout for runc
+    if (error.GetMessage().find("Attach exceeded timeout") != std::string::npos
+        || error.GetMessage().find("Exec container error;exec timeout") != std::string::npos) {
+        return grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED, error.GetMessage());
+    }
+    return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+}
+
 void RuntimeV1RuntimeServiceImpl::Init(std::string &podSandboxImage,
-                                       std::shared_ptr<Network::PluginManager> networkPlugin, Errors &err)
+                                       std::shared_ptr<Network::PluginManager> networkPlugin,
+                                       bool enablePodEvents, Errors &err)
 {
     // Assembly implementation for CRIRuntimeServiceImpl
     service_executor_t *cb = get_service_executor();
@@ -36,7 +79,19 @@ void RuntimeV1RuntimeServiceImpl::Init(std::string &podSandboxImage,
         return;
     }
 
-    m_rService = std::unique_ptr<CRIV1::CRIRuntimeService>(new CRIRuntimeServiceImpl(podSandboxImage, cb, networkPlugin));
+    m_enablePodEvents = false;
+    if (enablePodEvents) {
+        if (mailbox_register_topic_handler(MAILBOX_TOPIC_CRI_CONTAINER, cri_container_topic_handler,
+                                           this, cri_container_topic_release, true) != 0) {
+            ERROR("Failed to register container topic handler");
+            err.SetError("Failed to register container topic handler");
+            return;
+        }
+        m_enablePodEvents = enablePodEvents;
+    }
+
+    m_rService = std::unique_ptr<CRIV1::CRIRuntimeService>(new CRIRuntimeServiceImpl(podSandboxImage, cb, networkPlugin,
+                                                                                     m_enablePodEvents));
 }
 
 void RuntimeV1RuntimeServiceImpl::Wait()
@@ -45,6 +100,54 @@ void RuntimeV1RuntimeServiceImpl::Wait()
 
 void RuntimeV1RuntimeServiceImpl::Shutdown()
 {
+    mailbox_unregister_topic_handler(MAILBOX_TOPIC_CRI_CONTAINER);
+}
+
+auto RuntimeV1RuntimeServiceImpl::GenerateCRIContainerEvent(const char *container_id, const char *sandbox_id,
+                                                            runtime::v1::ContainerEventType type) -> runtime::v1::ContainerEventResponse *
+{
+    if (container_id == nullptr || sandbox_id == nullptr) {
+        ERROR("Invalid input arguments");
+        return nullptr;
+    }
+
+    if (type <  runtime::v1::ContainerEventType::CONTAINER_CREATED_EVENT ||
+        type > runtime::v1::ContainerEventType::CONTAINER_DELETED_EVENT) {
+        ERROR("Invalid container event type %d", type);
+        return nullptr;
+    }
+
+    std::string containerID(container_id), sandboxID(sandbox_id);
+    Errors error;
+    runtime::v1::ContainerEventResponse *response = new (std::nothrow) runtime::v1::ContainerEventResponse();
+    if (response == nullptr) {
+        ERROR("Out of memory");
+        return nullptr;
+    }
+
+    runtime::v1::PodSandboxStatusResponse *statusReply = new (std::nothrow) runtime::v1::PodSandboxStatusResponse();
+    if (statusReply == nullptr) {
+        ERROR("Out of memory");
+        delete response;
+        return nullptr;
+    }
+
+    m_rService->PodSandboxStatus(sandboxID, statusReply, error);
+    if (!error.Empty()) {
+        WARN("Object: CRI, Type: Failed to status pod:%s due to %s", sandboxID.c_str(),
+             error.GetMessage().c_str());
+    } else {
+        *(response->mutable_pod_sandbox_status()) = *(statusReply->mutable_status());
+        for (auto &containerStatus : statusReply->containers_statuses()) {
+            *(response->add_containers_statuses()) = containerStatus;
+        }
+    }
+
+    response->set_container_event_type((runtime::v1::ContainerEventType)type);
+    response->set_container_id(containerID);
+    response->set_created_at(util_get_now_time_nanos());
+
+    return response;
 }
 
 grpc::Status RuntimeV1RuntimeServiceImpl::Version(grpc::ServerContext *context,
@@ -82,7 +185,7 @@ grpc::Status RuntimeV1RuntimeServiceImpl::CreateContainer(grpc::ServerContext *c
         m_rService->CreateContainer(request->pod_sandbox_id(), request->config(), request->sandbox_config(), error);
     if (!error.Empty() || responseID.empty()) {
         ERROR("Object: CRI, Type: Failed to create container");
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
     reply->set_container_id(responseID);
 
@@ -107,7 +210,7 @@ grpc::Status RuntimeV1RuntimeServiceImpl::StartContainer(grpc::ServerContext *co
     m_rService->StartContainer(request->container_id(), error);
     if (!error.Empty()) {
         ERROR("Object: CRI, Type: Failed to start container %s", request->container_id().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
 
     EVENT("Event: {Object: CRI, Type: Started Container: %s}", request->container_id().c_str());
@@ -131,7 +234,7 @@ grpc::Status RuntimeV1RuntimeServiceImpl::StopContainer(grpc::ServerContext *con
     m_rService->StopContainer(request->container_id(), (int64_t)request->timeout(), error);
     if (!error.Empty()) {
         ERROR("Object: CRI, Type: Failed to stop container %s", request->container_id().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
 
     EVENT("Event: {Object: CRI, Type: Stopped Container: %s}", request->container_id().c_str());
@@ -155,7 +258,7 @@ grpc::Status RuntimeV1RuntimeServiceImpl::RemoveContainer(grpc::ServerContext *c
     m_rService->RemoveContainer(request->container_id(), error);
     if (!error.Empty()) {
         ERROR("Object: CRI, Type: Failed to remove container %s", request->container_id().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
 
     EVENT("Event: {Object: CRI, Type: Removed Container: %s}", request->container_id().c_str());
@@ -274,7 +377,7 @@ grpc::Status RuntimeV1RuntimeServiceImpl::ContainerStatus(grpc::ServerContext *c
         m_rService->ContainerStatus(request->container_id(), error);
     if (!error.Empty() || !contStatus) {
         ERROR("Object: CRI, Type: Failed to get container status %s", request->container_id().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
     *(reply->mutable_status()) = *contStatus;
 
@@ -299,7 +402,7 @@ grpc::Status RuntimeV1RuntimeServiceImpl::ExecSync(grpc::ServerContext *context,
     m_rService->ExecSync(request->container_id(), request->cmd(), request->timeout(), reply, error);
     if (!error.Empty()) {
         ERROR("Object: CRI, Type: Failed to sync exec container: %s", request->container_id().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
 
     WARN("Event: {Object: CRI, Type: sync execed Container: %s}", request->container_id().c_str());
@@ -352,7 +455,7 @@ grpc::Status RuntimeV1RuntimeServiceImpl::StopPodSandbox(grpc::ServerContext *co
     if (!error.Empty()) {
         ERROR("Object: CRI, Type: Failed to stop pod:%s due to %s", request->pod_sandbox_id().c_str(),
               error.GetMessage().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
 
     EVENT("Event: {Object: CRI, Type: Stopped Pod: %s}", request->pod_sandbox_id().c_str());
@@ -377,7 +480,7 @@ grpc::Status RuntimeV1RuntimeServiceImpl::RemovePodSandbox(grpc::ServerContext *
     if (!error.Empty()) {
         ERROR("Object: CRI, Type: Failed to remove pod:%s due to %s", request->pod_sandbox_id().c_str(),
               error.GetMessage().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
 
     EVENT("Event: {Object: CRI, Type: Removed Pod: %s}", request->pod_sandbox_id().c_str());
@@ -398,14 +501,12 @@ grpc::Status RuntimeV1RuntimeServiceImpl::PodSandboxStatus(grpc::ServerContext *
 
     INFO("Event: {Object: CRI, Type: Status Pod: %s}", request->pod_sandbox_id().c_str());
 
-    std::unique_ptr<runtime::v1::PodSandboxStatus> podStatus;
-    podStatus = m_rService->PodSandboxStatus(request->pod_sandbox_id(), error);
-    if (!error.Empty() || !podStatus) {
+    m_rService->PodSandboxStatus(request->pod_sandbox_id(), reply, error);
+    if (!error.Empty()) {
         ERROR("Object: CRI, Type: Failed to status pod:%s due to %s", request->pod_sandbox_id().c_str(),
               error.GetMessage().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
-    *(reply->mutable_status()) = *podStatus;
 
     INFO("Event: {Object: CRI, Type: Statused Pod: %s}", request->pod_sandbox_id().c_str());
 
@@ -548,7 +649,7 @@ RuntimeV1RuntimeServiceImpl::UpdateContainerResources(grpc::ServerContext *conte
     if (error.NotEmpty()) {
         ERROR("Object: CRI, Type: Failed to update container:%s due to %s", request->container_id().c_str(),
               error.GetMessage().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
 
     WARN("Event: {Object: CRI, Type: Updated container resources: %s}", request->container_id().c_str());
@@ -573,7 +674,7 @@ grpc::Status RuntimeV1RuntimeServiceImpl::Exec(grpc::ServerContext *context,
     if (!error.Empty()) {
         ERROR("Object: CRI, Type: Failed to exec container:%s due to %s", request->container_id().c_str(),
               error.GetMessage().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
 
     EVENT("Event: {Object: CRI, Type: execed Container: %s}", request->container_id().c_str());
@@ -598,7 +699,7 @@ grpc::Status RuntimeV1RuntimeServiceImpl::Attach(grpc::ServerContext *context,
     if (!error.Empty()) {
         ERROR("Object: CRI, Type: Failed to attach container:%s due to %s", request->container_id().c_str(),
               error.GetMessage().c_str());
-        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+        return ToGRPCStatus(error);
     }
 
     EVENT("Event: {Object: CRI, Type: attched Container: %s}", request->container_id().c_str());
@@ -652,6 +753,83 @@ grpc::Status RuntimeV1RuntimeServiceImpl::Status(grpc::ServerContext *context,
     *(reply->mutable_status()) = *status;
 
     INFO("Event: {Object: CRI, Type: Statused daemon}");
+
+    return grpc::Status::OK;
+}
+
+grpc::Status
+RuntimeV1RuntimeServiceImpl::RuntimeConfig(grpc::ServerContext *context,
+                                           const runtime::v1::RuntimeConfigRequest *request,
+                                           runtime::v1::RuntimeConfigResponse *reply)
+{
+    Errors error;
+
+    if (request == nullptr) {
+        ERROR("Invalid input arguments");
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "Invalid input arguments");
+    }
+
+    EVENT("Event: {Object: CRI, Type: Runtime Config}");
+
+    m_rService->RuntimeConfig(reply, error);
+    if (!error.Empty()) {
+        ERROR("Object: CRI, Type: Failed to get runtime config:%s", error.GetMessage().c_str());
+        return grpc::Status(grpc::StatusCode::UNKNOWN, error.GetMessage());
+    }
+
+    EVENT("Event: {Object: CRI, Type: Runtime Config}");
+
+    return grpc::Status::OK;
+}
+
+grpc::Status RuntimeV1RuntimeServiceImpl::GetContainerEvents(grpc::ServerContext *context,
+                                                             const runtime::v1::GetEventsRequest *request,
+                                                             grpc::ServerWriter<runtime::v1::ContainerEventResponse> *writer)
+{
+    Errors error;
+
+    if (context == nullptr || request == nullptr || writer == nullptr) {
+        ERROR("Invalid input arguments");
+        return grpc::Status(grpc::StatusCode::INVALID_ARGUMENT, "Invalid input arguments");
+    }
+
+    if (!m_enablePodEvents) {
+        ERROR("Pod events is not enabled");
+        return grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "Pod events is not enabled");
+    }
+
+    INFO("Event: {Object: CRI, Type: Getting Container Events}");
+
+    __isula_auto_subscriber auto sub = mailbox_subscribe(MAILBOX_TOPIC_CRI_CONTAINER);
+    if (sub == nullptr) {
+        ERROR("Object: CRI, Type: Failed to subscribe container events");
+        return grpc::Status(grpc::StatusCode::UNKNOWN, "Failed to subscribe container events");
+    }
+
+    for (;;) {
+        __isula_auto_mailbox_message mailbox_message *msg = NULL;
+        int ret = message_subscriber_pop(sub, &msg);
+        if (ret == 0) {
+            if (msg == nullptr) {
+                // nullptr response indicates eventqueue being shutdown, not need to unscribe now
+                return grpc::Status(grpc::StatusCode::UNKNOWN, "Event queue is shutdown");
+            }
+            auto *response = static_cast<runtime::v1::ContainerEventResponse *>(msg->data);
+            if (!writer->Write(*response)) {
+                break;
+            }
+        } else if (ret != ETIMEDOUT) {
+            ERROR("Failed to pop message from subscriber");
+            break;
+        }
+        if (context->IsCancelled()) {
+            INFO("Object: CRI, Type: GetContainerEvents is cancelled");
+            break;
+        }
+    }
+
+    mailbox_unsubscribe(MAILBOX_TOPIC_CRI_CONTAINER, sub);
+    INFO("Event: {Object: CRI, Type: Got Container Events}");
 
     return grpc::Status::OK;
 }

@@ -37,9 +37,7 @@
 #include "cxxutils.h"
 #include "controller_manager.h"
 #include "utils_timestamp.h"
-
-#define SANDBOX_READY_STATE_STR "SANDBOX_READY"
-#define SANDBOX_NOTREADY_STATE_STR "SANDBOX_NOTREADY"
+#include "mailbox.h"
 
 namespace sandbox {
 
@@ -370,6 +368,8 @@ void Sandbox::DoUpdateStatus(std::unique_ptr<ControllerSandboxStatus> status, Er
     m_state.exitedAt = status->exitedAt;
     if (status->state == std::string(SANDBOX_READY_STATE_STR)) {
         m_state.status = SANDBOX_STATUS_RUNNING;
+    } else {
+        m_state.status = SANDBOX_STATUS_STOPPED;
     }
 }
 
@@ -458,6 +458,24 @@ auto Sandbox::Save(Errors &error) -> bool
     return true;
 }
 
+bool Sandbox::DoStatusUpdateAndWaitInLoad(const std::string &sandboxID, Errors &error)
+{
+    if (!UpdateStatus(error)) {
+        ERROR("Failed to update status of Sandbox, id='%s'", sandboxID.c_str());
+        return false;
+    }
+
+    // Regardless of whether the sandbox is ready,
+    // Wait() is required to call to monitor whether the kuasar sandbox is ready or exits.
+    // TODO: distinguish the meaning of Wait() return value in different states of sandbox
+    if (!m_controller->Wait(shared_from_this(), sandboxID, error)) {
+        ERROR("Failed to restore wait callback");
+        return false;
+    }
+
+    return true;
+}
+
 auto Sandbox::Load(Errors &error) -> bool
 {
     if (!LoadState(error)) {
@@ -476,16 +494,13 @@ auto Sandbox::Load(Errors &error) -> bool
     }
 
     LoadNetworkSetting();
+    LoadSandboxTasks();
 
-    if (!UpdateStatus(error)) {
-        ERROR("Failed to update status of Sandbox, id='%s'", m_id.c_str());
-        return false;
-    }
-
-    // TODO: distinguish the meaning of Wait() return value in different states of sandbox
-    if (!m_controller->Wait(shared_from_this(), m_id, error)) {
-        ERROR("Failed to restore wait callback");
-        return false;
+    // When the sandbox status acquisition fails or wait fails, the sandbox status is set to not ready,
+    // and the user decides whether to delete the sandbox.
+    if (!DoStatusUpdateAndWaitInLoad(m_id, error)) {
+        WriteGuard<RWMutex> lock(m_stateMutex);
+        m_state.status = SANDBOX_STATUS_STOPPED;
     }
 
     return true;
@@ -526,6 +541,14 @@ void Sandbox::OnSandboxExit(const ControllerExitInfo &exitInfo)
 
     if (!SaveState(error)) {
         ERROR("Failed to save sandbox state, %s", m_id.c_str());
+    }
+
+    if (error.Empty()) {
+        cri_container_message_t msg = { 0 };
+        msg.container_id = GetId().c_str();
+        msg.sandbox_id = GetId().c_str();
+        msg.type = CRI_CONTAINER_MESSAGE_TYPE_STOPPED;
+        mailbox_publish(MAILBOX_TOPIC_CRI_CONTAINER, &msg);
     }
 }
 
@@ -676,6 +699,7 @@ auto Sandbox::Start(Errors &error) -> bool
     m_state.pid = info->pid;
     m_state.createdAt = info->createdAt;
     m_taskAddress = info->taskAddress;
+    m_version = info->version;
     m_state.status = SANDBOX_STATUS_RUNNING;
 
     if (!SaveState(error)) {
@@ -748,7 +772,8 @@ auto Sandbox::Remove(Errors &error) -> bool
 
     WriteGuard<RWMutex> lock(m_mutex);
 
-    if (!DoStop(DEFAULT_STOP_TIMEOUT, error)) {
+    // Only stop the sandbox when it is running
+    if (IsReady() && !DoStop(DEFAULT_STOP_TIMEOUT, error)) {
         ERROR("Failed to stop Sandbox before removing, id='%s'", m_id.c_str());
         return false;
     }
@@ -791,7 +816,7 @@ void Sandbox::Status(runtime::v1::PodSandboxStatus &status)
 
 auto Sandbox::GenerateSandboxStateJson(sandbox_state *state) -> std::string
 {
-    __isula_auto_free parser_error error;
+    __isula_auto_free parser_error error = NULL;
     std::string ret;
     __isula_auto_free char *state_json = NULL;
     state_json = sandbox_state_generate_json(state, NULL, &(error));
@@ -824,7 +849,7 @@ auto Sandbox::SaveState(Errors &error) -> bool
 
     nret = util_atomic_write_file(path.c_str(), stateJson.c_str(), stateJson.length(), CONFIG_FILE_MODE, false);
     if (nret != 0) {
-        SYSERROR("Failed to write file %s");
+        SYSERROR("Failed to write file %s", path.c_str());
         error.Errorf("Failed to write file %s", path.c_str());
         return false;
     }
@@ -851,7 +876,7 @@ auto Sandbox::SaveNetworkSetting(Errors &error) -> bool
 
 auto Sandbox::GenerateSandboxMetadataJson(sandbox_metadata *metadata) -> std::string
 {
-    __isula_auto_free parser_error error;
+    __isula_auto_free parser_error error = NULL;
     std::string ret;
     __isula_auto_free char *metadata_json = NULL;
     metadata_json = sandbox_metadata_generate_json(metadata, NULL, &(error));
@@ -1086,8 +1111,7 @@ void Sandbox::FillSandboxMetadata(sandbox_metadata* metadata, Errors &error)
     metadata->task_address = util_strdup_s(m_taskAddress.c_str());
     metadata->net_ns_path = util_strdup_s(m_netNsPath.c_str());
 
-    google::protobuf::util::MessageToJsonString(*m_sandboxConfig.get(), &jsonStr);
-    if (jsonStr.length() == 0) {
+    if (!google::protobuf::util::MessageToJsonString(*m_sandboxConfig.get(), &jsonStr).ok()) {
         error.Errorf("Failed to get sandbox config json for sandbox: '%s'", m_id.c_str());
         ERROR("Failed to get sandbox config json for sandbox: '%s'", m_id.c_str());
     }

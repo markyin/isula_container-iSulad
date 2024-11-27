@@ -29,20 +29,13 @@ public:
     virtual ~MockShimController() = default;
 
     MOCK_METHOD1(Init, bool(Errors &error));
-    MOCK_METHOD0(Destroy, void());
     MOCK_METHOD3(Create, bool(const std::string &sandboxId,
                               const ControllerCreateParams &params,
                               Errors &error));
     MOCK_METHOD2(Start, std::unique_ptr<ControllerSandboxInfo>(const std::string &sandboxId, Errors &error));
     MOCK_METHOD2(Platform, std::unique_ptr<ControllerPlatformInfo>(const std::string &sandboxId, Errors &error));
-    MOCK_METHOD3(Prepare, std::string(const std::string &sandboxId,
-                                      const ControllerPrepareParams &params,
-                                      Errors &error));
-    MOCK_METHOD4(Purge, bool(const std::string &sandboxId, const std::string &containerId,
-                             const std::string &execId, Errors &error));
-    MOCK_METHOD3(UpdateResources, bool(const std::string &sandboxId,
-                                       const ControllerUpdateResourcesParams &params,
-                                       Errors &error));
+    MOCK_METHOD3(Update, bool(sandbox_sandbox *apiSandbox,
+                            string_array *fields, Errors &error));
     MOCK_METHOD3(Stop, bool(const std::string &sandboxId, uint32_t timeoutSecs, Errors &error));
     MOCK_METHOD3(Wait, bool(std::shared_ptr<SandboxStatusCallback> cb, const std::string &sandboxId, Errors &error));
     MOCK_METHOD3(Status, std::unique_ptr<ControllerSandboxStatus>(const std::string &sandboxId, bool verbose,

@@ -244,7 +244,7 @@ static int get_proxy_env(char **proxy, const char *type)
     }
     *col_pos = '\0';
     nret = snprintf(*proxy, proxy_len, "%s:%s%s", tmp_proxy, mask_str, at_pos);
-    if (nret < 0 || nret >= proxy_len) {
+    if (nret < 0 || (size_t)nret >= proxy_len) {
         ret = -1;
         free(*proxy);
         *proxy = NULL;
@@ -1116,6 +1116,11 @@ static void restore_names_at_fail(container_t *cont, const char *ori_name, const
     if (!container_name_index_rename(ori_name, new_name, id)) {
         ERROR("Failed to restore name from \"%s\" to \"%s\" for container %s", new_name, ori_name, id);
     }
+
+    // restore name in id-name manager
+    if (!id_name_manager_rename(ori_name, new_name)) {
+        ERROR("Failed to restore name from \"%s\" to \"%s\" in id-name manager", new_name, ori_name);
+    }
 }
 
 static int container_rename(container_t *cont, const char *new_name)
@@ -1144,7 +1149,9 @@ static int container_rename(container_t *cont, const char *new_name)
 
     if (!id_name_manager_rename(new_name, old_name)) {
         ERROR("Failed to rename %s to %s in id-name manager", old_name, new_name);
-        isulad_set_error_message("Failed to rename %s to %s in id-name manager", old_name, new_name);
+        isulad_set_error_message("Conflict. The name \"%s\" is already in use by container %s. "
+                                 "You have to remove (or rename) that container to be able to reuse that name.",
+                                 new_name, new_name);
         ret = -1;
         goto out;
     }

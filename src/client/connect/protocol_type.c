@@ -72,7 +72,7 @@ int isula_filters_last_parse_args(size_t last_n, struct isula_filters **flt)
         goto cleanup;
     }
 
-    ret = snprintf(value, VALUE_SIZE, "%ld", last_n);
+    ret = snprintf(value, VALUE_SIZE, "%lu", last_n);
     if (ret < 0 || ret >= VALUE_SIZE) {
         ret = -1;
         ERROR("Sprintf lastest n containers args failed");
@@ -530,6 +530,10 @@ void isula_list_response_free(struct isula_list_response *response)
             if (response->container_summary[i]->command != NULL) {
                 free(response->container_summary[i]->command);
                 response->container_summary[i]->command = NULL;
+            }
+            if (response->container_summary[i]->ports != NULL) {
+                free(response->container_summary[i]->ports);
+                response->container_summary[i]->ports = NULL;
             }
             if (response->container_summary[i]->startat != NULL) {
                 free(response->container_summary[i]->startat);

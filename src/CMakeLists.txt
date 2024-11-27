@@ -3,7 +3,6 @@ set(CHECKED_INCLUDE_DIRS
     ${STD_HEADER_SYS_PARAM}
     ${LIBYAJL_INCLUDE_DIR}
     ${LIBARCHIVE_INCLUDE_DIR}
-    ${HTTP_PARSER_INCLUDE_DIR}
     ${OPENSSL_INCLUDE_DIR}
     ${CURL_INCLUDE_DIR}
     ${SYSTEMD_INCLUDE_DIR}
@@ -13,6 +12,12 @@ set(CHECKED_INCLUDE_DIRS
 if (ENABLE_SHIM_V2)
     list(APPEND CHECKED_INCLUDE_DIRS
         ${LIBSHIM_V2_INCLUDE_DIR}
+        )
+endif()
+
+if (ENABLE_NRI)
+    list(APPEND CHECKED_INCLUDE_DIRS
+        ${NRI_INCLUDE_DIR}
         )
 endif()
 
@@ -85,10 +90,8 @@ target_link_libraries(libisula_client libisulad_tools)
 if (GRPC_CONNECTOR)
     target_link_libraries(libisula_client -Wl,--as-needed -lstdc++)
     target_link_libraries(libisula_client -Wl,--as-needed ${PROTOBUF_LIBRARY})
-    target_link_libraries(libisula_client -Wl,--no-as-needed ${GRPC_PP_REFLECTION_LIBRARY} ${GRPC_PP_LIBRARY} ${GRPC_LIBRARY} ${GPR_LIBRARY})
-    if(ABSL_SYNC_LIB)
-        target_link_libraries(libisula_client -Wl,--no-as-needed ${ABSL_SYNC_LIB})
-    endif()
+    target_link_libraries(libisula_client -Wl,--as-needed ${GRPC_PP_REFLECTION_LIBRARY} ${GRPC_PP_LIBRARY} ${GRPC_LIBRARY} ${GPR_LIBRARY})
+    target_link_libraries(libisula_client -Wl,--as-needed ${ISULAD_ABSL_USED_TARGETS})
 else()
     target_link_libraries(libisula_client -ldl libhttpclient)
     set_target_properties(libisula_client PROPERTIES LINKER_LANGUAGE "C")
@@ -171,6 +174,10 @@ if (ENABLE_SHIM_V2)
     target_link_libraries(isulad ${LIBSHIM_V2_LIBRARY})
 endif()
 
+if (ENABLE_NRI)
+    target_link_libraries(isulad ${LIBISULA_NRI_LIBRARY})
+endif()
+
 if (ENABLE_EMBEDDED_IMAGE)
     target_link_libraries(isulad ${SQLITE3_LIBRARY})
 endif()
@@ -182,17 +189,19 @@ endif()
 if (GRPC_CONNECTOR)
     target_link_libraries(isulad -Wl,--as-needed -lstdc++)
     target_link_libraries(isulad -Wl,--as-needed ${WEBSOCKET_LIBRARY} ${PROTOBUF_LIBRARY})
-    target_link_libraries(isulad -Wl,--no-as-needed ${GRPC_PP_REFLECTION_LIBRARY} ${GRPC_PP_LIBRARY} ${GRPC_LIBRARY} ${GPR_LIBRARY})
+    target_link_libraries(isulad -Wl,--as-needed ${GRPC_PP_REFLECTION_LIBRARY} ${GRPC_PP_LIBRARY} ${GRPC_LIBRARY} ${GPR_LIBRARY})
     if (ENABLE_METRICS)
         target_link_libraries(isulad ${EVHTP_LIBRARY} ${EVENT_LIBRARY})
     endif()
-    if(ABSL_SYNC_LIB)
-        target_link_libraries(isulad -Wl,--no-as-needed ${ABSL_SYNC_LIB})
-    endif()
+    target_link_libraries(isulad -Wl,--as-needed ${ISULAD_ABSL_USED_TARGETS})
 else()
     message("Restful iSulad")
     target_link_libraries(isulad ${EVHTP_LIBRARY} ${EVENT_LIBRARY})
     set_target_properties(isulad PROPERTIES LINKER_LANGUAGE "C")
+endif()
+
+if (ENABLE_SANDBOXER)
+    target_link_libraries(isulad isula_sandbox)
 endif()
 
 target_link_libraries(isulad libisulad_tools libhttpclient -ldl)

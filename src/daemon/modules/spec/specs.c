@@ -29,6 +29,7 @@
 #include <isula_libutils/host_config.h>
 #include <isula_libutils/log.h>
 #include <isula_libutils/auto_cleanup.h>
+#include <isula_libutils/utils_array.h>
 
 #include "specs_api.h"
 #include "utils.h"
@@ -86,8 +87,11 @@ struct readonly_default_oci_spec {
 
 static struct readonly_default_oci_spec g_rdspec;
 
-static int make_sure_oci_spec_annotations(oci_runtime_spec *oci_spec)
+int make_sure_oci_spec_annotations(oci_runtime_spec *oci_spec)
 {
+    if (oci_spec == NULL) {
+        return -1;
+    }
     if (oci_spec->annotations == NULL) {
         oci_spec->annotations = util_common_calloc_s(sizeof(json_map_string_string));
         if (oci_spec->annotations == NULL) {
@@ -188,7 +192,10 @@ static char *do_get_container_cgroup_path(const host_config *host_spec)
     }
 
     if (path == NULL) {
-        // third, all faild, just use default '/isulad'
+        // third, all faild, just use default '/isulad' for cgroupfs or "system.slice" for systemd
+        if (conf_get_systemd_cgroup()) {
+            return util_strdup_s("system.slice");
+        }
         path = util_strdup_s("/isulad");
     }
 
@@ -385,6 +392,33 @@ out:
     return ret;
 }
 
+int update_spec_annotations(oci_runtime_spec *oci_spec, container_config *container_spec, host_config *host_spec)
+{
+    int ret = 0;
+    if (oci_spec == NULL || container_spec == NULL || host_spec == NULL) {
+        return -1;
+    }
+
+    ret = make_sure_container_spec_annotations(container_spec);
+    if (ret < 0) {
+        return -1;
+    }
+
+    ret = make_annotations_cgroup_dir(container_spec, host_spec);
+    if (ret != 0) {
+        return -1;
+    }
+
+    // other annotations will either not be updated after containers created
+    // or for rootfs mnt and umask, we do not support the update operation
+
+    if (merge_annotations(oci_spec, container_spec)) {
+        return -1;
+    }
+
+    return 0;
+}
+
 static int make_sure_oci_spec_root(oci_runtime_spec *oci_spec)
 {
     if (oci_spec->root == NULL) {
@@ -433,9 +467,13 @@ out:
     return ret;
 }
 
-static int make_sure_oci_spec_linux_resources_cpu(oci_runtime_spec *oci_spec)
+int make_sure_oci_spec_linux_resources_cpu(oci_runtime_spec *oci_spec)
 {
     int ret = 0;
+
+    if (oci_spec == NULL) {
+        return -1;
+    }
 
     ret = make_sure_oci_spec_linux_resources(oci_spec);
     if (ret < 0) {
@@ -558,9 +596,13 @@ out:
     return ret;
 }
 
-static int make_sure_oci_spec_linux_resources_mem(oci_runtime_spec *oci_spec)
+int make_sure_oci_spec_linux_resources_mem(oci_runtime_spec *oci_spec)
 {
     int ret = 0;
+
+    if (oci_spec == NULL) {
+        return -1;
+    }
 
     ret = make_sure_oci_spec_linux_resources(oci_spec);
     if (ret < 0) {
@@ -700,8 +742,11 @@ out:
     return ret;
 }
 
-static int make_sure_oci_spec_hooks(oci_runtime_spec *oci_spec)
+int make_sure_oci_spec_hooks(oci_runtime_spec *oci_spec)
 {
+    if (oci_spec == NULL) {
+        return -1;
+    }
     if (oci_spec->hooks == NULL) {
         oci_spec->hooks = util_common_calloc_s(sizeof(oci_runtime_spec_hooks));
         if (oci_spec->hooks == NULL) {
@@ -1570,7 +1615,7 @@ static int merge_share_network_namespace(const oci_runtime_spec *oci_spec, const
     int ret = 0;
     char *ns_path = NULL;
 
-    if (host_spec->network_mode == NULL) {
+    if (host_spec->network_mode == NULL || strlen(host_spec->network_mode) == 0) {
         return 0;
     }
 
@@ -1832,14 +1877,21 @@ static int merge_process_conf(oci_runtime_spec *oci_spec, const host_config *hos
         goto out;
     }
 
-    /* environment variables */
+    /* 1. merge env from container_spec: --env or --env-file */
     ret = merge_env(oci_spec, (const char **)container_spec->env, container_spec->env_len);
     if (ret != 0) {
         ERROR("Failed to merge environment variables");
         goto out;
     }
 
-    /* env target file */
+    /* 2. merge default env hostname, only if hostname not set before */
+    ret = merge_hostname_env(oci_spec);
+    if (ret != 0) {
+        ERROR("Failed to merge hostname env");
+        goto out;
+    }
+
+    /* 3. persist env from --env-target-file, only if the env not set before, system container only */
     ret = merge_env_target_file(oci_spec, host_spec->env_target_file);
     if (ret != 0) {
         ERROR("Failed to merge env target file");
@@ -2261,7 +2313,45 @@ char *merge_container_cgroups_path(const char *id, const host_config *host_spec)
 
     path = do_get_container_cgroup_path(host_spec);
 
+    if (conf_get_systemd_cgroup()) {
+        // systemd cgroup path has the form of [slice]:[prefix]:[name]
+#define SYSTEMD_CGROUP_PATH_LEN 3
+        if (!util_has_suffix(path, ".slice")) {
+            ERROR("Invalid cgroup path %s for systemd", path);
+            isulad_set_error_message("Invalid cgroup path %s for systemd", path);
+            return NULL;
+        }
+
+        // slice must not contain slashes
+        // convert test.slice/test-a.slice/test-a-b.slice to become test-a-b.slice
+        __isula_auto_free char *base = util_path_base(path);
+        const char *isulad_prefix = "isulad";
+        const char *parts[SYSTEMD_CGROUP_PATH_LEN] = {base, isulad_prefix, id};
+        return util_string_join(":", parts, SYSTEMD_CGROUP_PATH_LEN);
+    }
+
     return util_path_join(path, id);
+}
+
+int update_oci_container_cgroups_path(const char *id, oci_runtime_spec *oci_spec, const host_config *hostconfig)
+{
+    if (oci_spec == NULL || oci_spec->linux == NULL) {
+        ERROR("Invalid arguments");
+        return -1;
+    }
+
+    __isula_auto_free char *cgroup_parent = merge_container_cgroups_path(id, hostconfig);
+    if (cgroup_parent == NULL) {
+        return -1;
+    }
+
+    if (oci_spec->linux->cgroups_path != NULL && strcmp(oci_spec->linux->cgroups_path, cgroup_parent) != 0) {
+        free(oci_spec->linux->cgroups_path);
+        oci_spec->linux->cgroups_path = cgroup_parent;
+        cgroup_parent = NULL;
+    }
+
+    return 0;
 }
 
 static int merge_oci_cgroups_path(const char *id, oci_runtime_spec *oci_spec, const host_config *host_spec)
@@ -2407,6 +2497,31 @@ out:
     return ret;
 }
 
+int update_oci_ulimit(oci_runtime_spec *oci_spec, const host_config *hostconfig)
+{
+    if (oci_spec == NULL || hostconfig == NULL) {
+        ERROR("Invalid arguments");
+        return -1;
+    }
+
+    size_t i = 0;
+    if (oci_spec->process != NULL) {
+        for (i = 0; i < oci_spec->process->rlimits_len; i++) {
+            free_defs_process_rlimits_element(oci_spec->process->rlimits[i]);
+            oci_spec->process->rlimits[i] = NULL;
+        }
+        free(oci_spec->process->rlimits);
+        oci_spec->process->rlimits = NULL;
+        oci_spec->process->rlimits_len = 0;
+    }
+
+    if (merge_conf_ulimits(oci_spec, hostconfig) != 0 || merge_global_ulimit(oci_spec) != 0) {
+        return -1;
+    }
+
+    return 0;
+}
+
 /* read oci config */
 oci_runtime_spec *load_oci_config(const char *rootpath, const char *name)
 {
@@ -2502,3 +2617,299 @@ int spec_module_init(void)
     }
     return 0;
 }
+
+#ifdef ENABLE_CDI
+static int add_env(defs_process *dp, const char *env, const char *key)
+{
+    size_t i;
+
+    for (i = 0; i < dp->env_len; i++) {
+        __isula_auto_free char *oci_key = NULL;
+        if (util_valid_split_env(dp->env[i], &oci_key, NULL) < 0) {
+            ERROR("Bad env format, %s", dp->env[i]);
+            return -1;
+        }
+        if (strcmp(key, oci_key) == 0) {
+            free(dp->env[i]);
+            dp->env[i] = util_strdup_s(env);
+            return 0;
+        }
+    }
+    if (util_mem_realloc((void **)&dp->env, (dp->env_len + 1) * sizeof(char *),
+                         (void *)dp->env, dp->env_len * sizeof(char *)) != 0) {
+        ERROR("Out of memory");
+        return -1;
+    }
+    dp->env[dp->env_len] = util_strdup_s(env);
+    dp->env_len++;
+    return 0;
+}
+
+int defs_process_add_multiple_env(defs_process *dp, const char **envs, size_t env_len)
+{
+    size_t i;
+
+    if (envs == NULL || env_len == 0) {
+        DEBUG("empty envs");
+        return 0;
+    }
+    if (dp == NULL) {
+        ERROR("Invalid params");
+        return -1;
+    }
+
+    for (i = 0; i < env_len; i++) {
+        __isula_auto_free char *key = NULL;
+        if (util_valid_split_env(envs[i], &key, NULL) < 0) {
+            ERROR("Bad env format: %s", envs[i]);
+            return -1;
+        }
+        if (add_env(dp, envs[i], key) != 0) {
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+int spec_add_multiple_process_env(oci_runtime_spec *oci_spec, const char **envs, size_t env_len)
+{
+    int ret = 0;
+
+    if (envs == NULL || env_len == 0) {
+        DEBUG("empty envs");
+        return 0;
+    }
+    if (oci_spec == NULL) {
+        ERROR("Invalid params");
+        return -1;
+    }
+
+    ret = make_sure_oci_spec_process(oci_spec);
+    if (ret < 0) {
+        ERROR("Out of memory");
+        return -1;
+    }
+
+    ret = defs_process_add_multiple_env(oci_spec->process, envs, env_len);
+    if (ret < 0) {
+        ERROR("Failed to add envs");
+    }
+
+    return ret;
+}
+#endif /* ENABLE_CDI */
+
+#if defined (ENABLE_CDI) || defined(ENABLE_NRI)
+int spec_add_device(oci_runtime_spec *oci_spec, defs_device *device)
+{
+    int ret = 0;
+    size_t i;
+
+    if (device == NULL) {
+        return -1;
+    }
+    ret = make_sure_oci_spec_linux(oci_spec);
+    if (ret < 0) {
+        return -1;
+    }
+
+    for (i = 0; i < oci_spec->linux->devices_len; i++) {
+        if (strcmp(oci_spec->linux->devices[i]->path, device->path) == 0) {
+            free_defs_device(oci_spec->linux->devices[i]);
+            oci_spec->linux->devices[i] = device;
+            return 0;
+        }
+    }
+
+    if (util_mem_realloc((void **)&oci_spec->linux->devices, (oci_spec->linux->devices_len + 1) * sizeof(char *),
+                         (void *)oci_spec->linux->devices, oci_spec->linux->devices_len * sizeof(char *)) != 0) {
+        ERROR("Out of memory");
+        return -1;
+    }
+    oci_spec->linux->devices[oci_spec->linux->devices_len] = device;
+    oci_spec->linux->devices_len++;
+
+    return 0;
+}
+
+int spec_add_linux_resources_device(oci_runtime_spec *oci_spec, bool allow, const char *dev_type,
+                                    int64_t major, int64_t minor, const char *access)
+{
+    int ret = 0;
+    defs_device_cgroup *device = NULL;
+
+    ret = make_sure_oci_spec_linux_resources(oci_spec);
+    if (ret < 0) {
+        return -1;
+    }
+
+    device = util_common_calloc_s(sizeof(*device));
+    if (device == NULL) {
+        ERROR("Out of memory");
+        return -1;
+    }
+    device->allow = allow;
+    device->type = util_strdup_s(dev_type);
+    device->access = util_strdup_s(access);
+    device->major = major;
+    device->minor = minor;
+
+    if (util_mem_realloc((void **)&oci_spec->linux->resources->devices,
+                         (oci_spec->linux->resources->devices_len + 1) * sizeof(char *),
+                         (void *)oci_spec->linux->resources->devices, oci_spec->linux->resources->devices_len * sizeof(char *)) != 0) {
+        ERROR("Out of memory");
+        free_defs_device_cgroup(device);
+        return -1;
+    }
+    oci_spec->linux->resources->devices[oci_spec->linux->resources->devices_len] = device;
+    oci_spec->linux->resources->devices_len++;
+
+    return 0;
+}
+
+void spec_remove_mount(oci_runtime_spec *oci_spec, const char *dest)
+{
+    size_t i;
+
+    if (oci_spec == NULL || oci_spec->mounts == NULL || dest == NULL) {
+        return;
+    }
+
+    for (i = 0; i < oci_spec->mounts_len; i++) {
+        if (strcmp(oci_spec->mounts[i]->destination, dest) == 0) {
+            free_defs_mount(oci_spec->mounts[i]);
+            oci_spec->mounts[i] = NULL;
+            if (i != oci_spec->mounts_len - 1) {
+                (void)memcpy((void **)&oci_spec->mounts[i], (void **)&oci_spec->mounts[i + 1],
+                        (oci_spec->mounts_len - i - 1) * sizeof(void *));
+            }
+            oci_spec->mounts_len--;
+            return;
+        }
+    }
+}
+
+int spec_add_mount(oci_runtime_spec *oci_spec, defs_mount *mnt)
+{
+    if (oci_spec == NULL || mnt == NULL) {
+        return -1;
+    }
+
+    if (util_mem_realloc((void **)&oci_spec->mounts, (oci_spec->mounts_len + 1) * sizeof(char *),
+                         (void *)oci_spec->mounts, oci_spec->mounts_len * sizeof(char *)) != 0) {
+        ERROR("Out of memory");
+        return -1;
+    }
+    oci_spec->mounts[oci_spec->mounts_len] = mnt;
+    oci_spec->mounts_len++;
+
+    return 0;
+}
+
+#define SPEC_ADD_HOOKS_ITEM_DEF(hooktype)                                                                                   \
+    int spec_add_##hooktype##_hook(oci_runtime_spec *oci_spec, defs_hook *hooktype##_hook)                                  \
+    {                                                                                                                       \
+        int ret = 0;                                                                                                        \
+        if (oci_spec == NULL || hooktype##_hook == NULL) {                                                                  \
+            return -1;                                                                                                      \
+        }                                                                                                                   \
+        ret = make_sure_oci_spec_hooks(oci_spec);                                                                           \
+        if (ret < 0) {                                                                                                      \
+            return -1;                                                                                                      \
+        }                                                                                                                   \
+        if (util_mem_realloc((void **)&oci_spec->hooks->hooktype, (oci_spec->hooks->hooktype##_len + 1) * sizeof(char *),   \
+                             (void *)oci_spec->hooks->hooktype, oci_spec->hooks->hooktype##_len * sizeof(char *)) != 0) {   \
+            ERROR("Out of memory");                                                                                         \
+            return -1;                                                                                                      \
+        }                                                                                                                   \
+        oci_spec->hooks->hooktype[oci_spec->hooks->hooktype##_len] = hooktype##_hook;                                       \
+        oci_spec->hooks->hooktype##_len++;                                                                                  \
+        return 0;                                                                                                           \
+    }
+
+/*
+* The OCI being used by the iSulad not supportes
+* createRuntime/createContainer/startContainer currently.
+*/
+SPEC_ADD_HOOKS_ITEM_DEF(prestart)
+SPEC_ADD_HOOKS_ITEM_DEF(poststart)
+SPEC_ADD_HOOKS_ITEM_DEF(poststop)
+
+#endif /* ENABLE_CDI || ENABLE_NRI */
+
+#ifdef ENABLE_NRI
+int spec_add_linux_resources_hugepage_limit(oci_runtime_spec *oci_spec, const char *page_size, uint64_t limit)
+{
+    int ret = 0;
+    defs_resources_hugepage_limits_element *hugepage_limit = NULL;
+
+    if (oci_spec == NULL || page_size == NULL) {
+        ERROR("Invalid arguments");
+        return -1;
+    }
+
+    ret = make_sure_oci_spec_linux_resources(oci_spec);
+    if (ret < 0) {
+        return -1;
+    }
+
+    hugepage_limit = util_common_calloc_s(sizeof(*hugepage_limit));
+    if (hugepage_limit == NULL) {
+        ERROR("Out of memory");
+        return -1;
+    }
+    hugepage_limit->page_size = util_strdup_s(page_size);
+    hugepage_limit->limit = limit;
+
+    if (util_mem_realloc((void **)&oci_spec->linux->resources->hugepage_limits,
+                         (oci_spec->linux->resources->hugepage_limits_len + 1) * sizeof(defs_resources_hugepage_limits_element *),
+                         (void *)oci_spec->linux->resources->hugepage_limits,
+                         oci_spec->linux->resources->hugepage_limits_len * sizeof(defs_resources_hugepage_limits_element *)) != 0) {
+        ERROR("Out of memory");
+        free_defs_resources_hugepage_limits_element(hugepage_limit);
+        return -1;
+    }
+    oci_spec->linux->resources->hugepage_limits[oci_spec->linux->resources->hugepage_limits_len] = hugepage_limit;
+    oci_spec->linux->resources->hugepage_limits_len++;
+
+    return 0;
+}
+
+int spec_add_linux_resources_rlimit(oci_runtime_spec *oci_spec, const char *type, uint64_t hard, uint64_t soft)
+{
+    int ret = 0;
+    defs_process_rlimits_element *rlimit = NULL;
+
+    if (oci_spec == NULL || type == NULL) {
+        ERROR("Invalid arguments");
+        return -1;
+    }
+
+    ret = make_sure_oci_spec_process(oci_spec);
+    if (ret < 0) {
+        return -1;
+    }
+
+    ret = merge_ulimits_pre(oci_spec, 1);
+    if (ret < 0) {
+        return -1;
+    }
+
+    rlimit = util_common_calloc_s(sizeof(*rlimit));
+    if (rlimit == NULL) {
+        ERROR("Out of memory");
+        return -1;
+    }
+    rlimit->type = util_strdup_s(type);
+    rlimit->hard = hard;
+    rlimit->soft = soft;
+
+    if (do_merge_one_ulimit_override(oci_spec, rlimit) != 0) {
+        ERROR("Failed to merge one nri ulimit to oci spec");
+        return -1;
+    }
+
+    return 0;
+}
+#endif /* ENABLE_NRI */

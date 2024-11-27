@@ -133,6 +133,9 @@ static container_events_type_t lcrsta2Evetype(int value)
         case THAWED:
             et = EVENTS_TYPE_THAWED;
             break;
+        case OOM:
+            et = EVENTS_TYPE_OOM;
+            break;
         default:
             et = EVENTS_TYPE_EXIT;
             break;
@@ -822,8 +825,8 @@ static int post_event_to_events_hander(const struct isulad_events_format *events
         return -1;
     }
 
-    /* only post STOPPED event to events_hander */
-    if (events->type != EVENTS_TYPE_STOPPED1) {
+    /* only post STOPPED event and OOM event to events_hander */
+    if (events->type != EVENTS_TYPE_STOPPED1 && events->type != EVENTS_TYPE_OOM) {
         return 0;
     }
 
@@ -929,7 +932,9 @@ int add_monitor_client(char *name, const types_timestamp_t *since, const types_t
         goto sem_free;
     }
 
-    sem_wait(&context_info->context_sem);
+    while(sem_wait(&context_info->context_sem) == -1 && errno == EINTR) {
+        continue;
+    }
 
 sem_free:
     sem_destroy(&context_info->context_sem);
@@ -999,7 +1004,9 @@ static int start_monitored()
         goto out;
     }
 
-    sem_wait(msync.monitord_sem);
+    while(sem_wait(msync.monitord_sem) == -1 && errno == EINTR) {
+        continue;
+    }
     sem_destroy(msync.monitord_sem);
     if (monitored_exitcode) {
         isulad_set_error_message("Monitored start failed");

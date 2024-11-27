@@ -218,18 +218,18 @@ static int make_safedir_is_noexec(const char *flock_path, const char *dstdir, ch
         isulad_tmpdir_env = DEFAULT_ISULAD_TMPDIR;
     }
 
-    nret = snprintf(isula_tmpdir, PATH_MAX, "%s/isulad_tmpdir", isulad_tmpdir_env);
+    if (realpath(isulad_tmpdir_env, cleanpath) == NULL) {
+        SYSERROR("Failed to get real path for %s", isulad_tmpdir_env);
+        return -1;
+    }
+
+    nret = snprintf(isula_tmpdir, PATH_MAX, "%s/isulad_tmpdir", cleanpath);
     if (nret < 0 || (size_t)nret >= PATH_MAX) {
         ERROR("Failed to snprintf");
         return -1;
     }
 
-    if (util_clean_path(isula_tmpdir, cleanpath, sizeof(cleanpath)) == NULL) {
-        ERROR("clean path for %s failed", isula_tmpdir);
-        return -1;
-    }
-
-    nret = snprintf(tmp_dir, PATH_MAX, "%s/tar-chroot-XXXXXX", cleanpath);
+    nret = snprintf(tmp_dir, PATH_MAX, "%s/tar-chroot-XXXXXX", isula_tmpdir);
     if (nret < 0 || (size_t)nret >= PATH_MAX) {
         ERROR("Failed to snprintf string");
         return -1;
@@ -247,7 +247,7 @@ static int make_safedir_is_noexec(const char *flock_path, const char *dstdir, ch
     }
 
     // ensure parent dir is exist
-    if (util_mkdir_p(cleanpath, ISULAD_TEMP_DIRECTORY_MODE) != 0) {
+    if (util_mkdir_p(isula_tmpdir, ISULAD_TEMP_DIRECTORY_MODE) != 0) {
         return -1;
     }
 
@@ -637,6 +637,11 @@ static void try_to_replace_exited_dst(const char *dst_path, struct archive_entry
     }
 }
 
+/**
+ * This function has to be used with chroot to prevent a potential attack from manipulating
+ * the path of the file to be extracted, such as using a symbolic link to extract the file to
+ * a location outside the path.
+ */
 int archive_unpack_handler(const struct io_read_wrapper *content, const struct archive_options *options)
 {
     int ret = 0;
@@ -671,10 +676,12 @@ int archive_unpack_handler(const struct io_read_wrapper *content, const struct a
     flags |= ARCHIVE_EXTRACT_PERM;
     flags |= ARCHIVE_EXTRACT_ACL;
     flags |= ARCHIVE_EXTRACT_FFLAGS;
-    flags |= ARCHIVE_EXTRACT_SECURE_SYMLINKS;
-    flags |= ARCHIVE_EXTRACT_SECURE_NODOTDOT;
     flags |= ARCHIVE_EXTRACT_XATTR;
-    flags |= ARCHIVE_EXTRACT_SECURE_NOABSOLUTEPATHS;
+    /**
+     * ARCHIVE_EXTRACT_SECURE_SYMLINKS, ARCHIVE_EXTRACT_SECURE_NODOTDOT,
+     * ARCHIVE_EXTRACT_SECURE_NOABSOLUTEPATHS flags are not set here,
+     * since this function is called after chroot, the security of the path is guaranteed.
+     */
 
     a = archive_read_new();
     if (a == NULL) {
@@ -805,13 +812,6 @@ static void close_archive_pipes_fd(int *pipes, size_t pipe_size)
     }
 }
 
-static void set_child_process_pdeathsig(void)
-{
-    if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0) {
-        SYSERROR("Failed to set child process pdeathsig");
-    }
-}
-
 int archive_unpack(const struct io_read_wrapper *content, const char *dstdir, const struct archive_options *options,
                    const char *root_dir, char **errmsg)
 {
@@ -890,9 +890,9 @@ int archive_unpack(const struct io_read_wrapper *content, const char *dstdir, co
 
 child_out:
         if (ret != 0) {
-            exit(EXIT_FAILURE);
+            _exit(EXIT_FAILURE);
         }
-        exit(EXIT_SUCCESS);
+        _exit(EXIT_SUCCESS);
     }
     close(pipe_stderr[1]);
     pipe_stderr[1] = -1;
@@ -1335,9 +1335,9 @@ int archive_chroot_tar(const char *path, const char *file, const char *root_dir,
 child_out:
 
         if (ret != 0) {
-            exit(EXIT_FAILURE);
+            _exit(EXIT_FAILURE);
         } else {
-            exit(EXIT_SUCCESS);
+            _exit(EXIT_SUCCESS);
         }
     }
     close(pipe_for_read[1]);
@@ -1614,9 +1614,9 @@ int archive_chroot_untar_stream(const struct io_read_wrapper *context, const cha
 
 child_out:
         if (ret != 0) {
-            exit(EXIT_FAILURE);
+            _exit(EXIT_FAILURE);
         }
-        exit(EXIT_SUCCESS);
+        _exit(EXIT_SUCCESS);
     }
 
     close(pipe_stderr[1]);
@@ -1764,9 +1764,9 @@ child_out:
         free(tar_base_name);
 
         if (ret != 0) {
-            exit(EXIT_FAILURE);
+            _exit(EXIT_FAILURE);
         } else {
-            exit(EXIT_SUCCESS);
+            _exit(EXIT_SUCCESS);
         }
     }
 

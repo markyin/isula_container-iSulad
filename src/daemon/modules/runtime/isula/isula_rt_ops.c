@@ -70,7 +70,7 @@
 #define RESOURCE_FNAME_FORMATS "%s/resources.json"
 
 // handle string from stderr output.
-typedef int(*handle_output_callback_t)(const char *output);
+typedef int(*handle_output_callback_t)(const char *output, const char *workdir);
 typedef struct {
     bool fg;
     const char *id;
@@ -624,7 +624,8 @@ out:
     return ret;
 }
 
-static void transform_stats_info_from_runtime(shim_client_runtime_stats *stats, struct runtime_container_resources_stats_info *info)
+static void transform_stats_info_from_runtime(shim_client_runtime_stats *stats,
+                                              struct runtime_container_resources_stats_info *info)
 {
     size_t i;
     if (stats == NULL || stats->data == NULL) {
@@ -647,6 +648,10 @@ static void transform_stats_info_from_runtime(shim_client_runtime_stats *stats, 
         info->rss_bytes = memory->raw->rss;
         info->page_faults = memory->raw->pgfault;
         info->major_page_faults = memory->raw->pgmajfault;
+    }
+    if (memory != NULL && memory->swap != NULL) {
+        info->swap_used = memory->swap->usage;
+        info->swap_limit = memory->swap->limit;
     }
     shim_client_runtime_stats_data_blkio *blkio = stats->data->blkio;
     if (blkio == NULL) {
@@ -753,7 +758,7 @@ static int runtime_call_simple(const char *workdir, const char *runtime, const c
         // we consider the runtime call simple succeeded,
         // even if the process exit with failure.
         if (stderr_msg != NULL && cb != NULL) {
-            ret = cb(stderr_msg);
+            ret = cb(stderr_msg, workdir);
         }
     }
 
@@ -764,17 +769,37 @@ static int runtime_call_simple(const char *workdir, const char *runtime, const c
 
 // oci runtime return -1 if the container 'does not exist'
 // if output contains 'does not exist', means nothing to kill or delete, return 0
+// util_exec_cmd return -1 if chdir failed
+// if output contains 'chdir %s failed', means state dir damaged, return 0
 // this will change the exit status of kill or delete command
-static int non_existent_output_check(const char *output)
+static int shielded_output_check(const char *output, const char *workdir)
 {
-    char *pattern = "does not exist";
+    int nret = 0;
+    const char *nonexist_pattern = "does not exist";
+    char chdir_pattern[PATH_MAX] = { 0 };
 
-    if (output == NULL) {
+    if (output == NULL || workdir == NULL) {
         return -1;
     }
 
     // container not exist, kill or delete success, return 0
-    if (util_strings_contains_word(output, pattern)) {
+    if (util_strings_contains_word(output, nonexist_pattern)) {
+        return 0;
+    }
+
+    if (strlen(workdir) > PATH_MAX - strlen("chdir ") - strlen(" failed")) {
+        INFO("workdir is too long");
+        return -1;
+    }
+
+    nret = snprintf(chdir_pattern, sizeof(chdir_pattern), "chdir %s failed", workdir);
+    if (nret < 0 || (size_t)nret >= sizeof(chdir_pattern)) {
+        INFO("Failed to make full chdir_pattern");
+        return -1;
+    }
+
+    // if output contains 'chdir ${workdir} failed', means state dir damaged, return 0
+    if (util_strings_contains_word(output, chdir_pattern)) {
         return 0;
     }
 
@@ -782,15 +807,15 @@ static int non_existent_output_check(const char *output)
     return -1;
 }
 
-// kill success or non_existent_output_check succeed return 0, DO_RETRY_CALL will break;
+// kill success or shielded_output_check succeed return 0, DO_RETRY_CALL will break;
 // if kill failed, recheck on shim alive, if not alive, kill succeed,  still return 0;
 // else, return -1, DO_RETRY_CALL will call this again;
 static int runtime_call_kill_and_check(const char *workdir, const char *runtime, const char *id)
 {
     int ret = -1;
 
-    // kill succeed, return 0; non_existent_output_check succeed, return 0;
-    ret = runtime_call_simple(workdir, runtime, "kill", NULL, 0, id, non_existent_output_check);
+    // kill succeed, return 0; shielded_output_check succeed, return 0;
+    ret = runtime_call_simple(workdir, runtime, "kill", NULL, 0, id, shielded_output_check);
     if (ret == 0) {
         return 0;
     }
@@ -810,8 +835,8 @@ static int runtime_call_delete_force(const char *workdir, const char *runtime, c
     // if the container does not exist when force deleting it,
     // runc will report an error and isulad does not need to retry the deletion again.
     // related PR ID:d1a743674a98e23d348b29f52c43436356f56b79
-    // non_existent_output_check succeed, return 0;
-    return runtime_call_simple(workdir, runtime, "delete", opts, 1, id, non_existent_output_check);
+    // shielded_output_check succeed, return 0;
+    return runtime_call_simple(workdir, runtime, "delete", opts, 1, id, shielded_output_check);
 }
 
 #define ExitSignalOffset 128
@@ -858,6 +883,8 @@ static int shim_create(shim_create_args *args)
     pid_t pid = 0;
     int shim_stderr_pipe[2] = { -1, -1 };
     int shim_stdout_pipe[2] = { -1, -1 };
+    // used to accept exec error msg
+    int exec_err_pipe[2] = {-1, -1};
     int num = 0;
     int ret = 0;
     char exec_buff[BUFSIZ + 1] = { 0 };
@@ -882,7 +909,7 @@ static int shim_create(shim_create_args *args)
 
     if (get_engine_routine_log_info(&engine_log_path, &log_level) != 0) {
         ERROR("failed to get engine log path");
-        return -1; 
+        return -1;
     }
 
     nret = snprintf(fpid, sizeof(fpid), "%s/shim-pid", args->workdir);
@@ -898,6 +925,17 @@ static int shim_create(shim_create_args *args)
 
     if (pipe2(shim_stdout_pipe, O_CLOEXEC) != 0) {
         ERROR("Failed to create pipe for shim stdout");
+        close(shim_stderr_pipe[0]);
+        close(shim_stderr_pipe[1]);
+        return -1;
+    }
+
+    if (pipe2(exec_err_pipe, O_CLOEXEC) != 0) {
+        ERROR("Failed to create pipe for exec err");
+        close(shim_stderr_pipe[0]);
+        close(shim_stderr_pipe[1]);
+        close(shim_stdout_pipe[0]);
+        close(shim_stdout_pipe[1]);
         return -1;
     }
 
@@ -908,30 +946,32 @@ static int shim_create(shim_create_args *args)
         close(shim_stderr_pipe[1]);
         close(shim_stdout_pipe[0]);
         close(shim_stdout_pipe[1]);
+        close(exec_err_pipe[0]);
+        close(exec_err_pipe[1]);
         return -1;
     }
 
     if (pid == (pid_t)0) {
         if (chdir(args->workdir) < 0) {
-            (void)dprintf(shim_stderr_pipe[1], "%s: failed chdir to %s", args->id, args->workdir);
+            (void)dprintf(exec_err_pipe[1], "%s: failed chdir to %s", args->id, args->workdir);
             exit(EXIT_FAILURE);
         }
 
         //prevent the child process from having the same standard streams as the parent process
         if (isula_null_stdfds() != 0) {
-            (void)dprintf(shim_stderr_pipe[1], "failed to set std console to /dev/null");
-            exit(EXIT_FAILURE);           
+            (void)dprintf(exec_err_pipe[1], "failed to set std console to /dev/null");
+            exit(EXIT_FAILURE);
         }
 
         if (args->fg) {
             // child process, dup2 shim_stdout_pipe[1] to STDOUT, get container process exit_code in STDOUT
             if (dup2(shim_stdout_pipe[1], STDOUT_FILENO) < 0) {
-                (void)dprintf(shim_stderr_pipe[1], "Dup stdout fd error: %s", strerror(errno));
+                (void)dprintf(exec_err_pipe[1], "Dup stdout fd error: %s", strerror(errno));
                 exit(EXIT_FAILURE);
             }
             // child process, dup2 shim_stderr_pipe[1] to STDERR, get isulad-shim errmsg in STDERR
             if (dup2(shim_stderr_pipe[1], STDERR_FILENO) < 0) {
-                (void)dprintf(shim_stderr_pipe[1], "Dup stderr fd error: %s", strerror(errno));
+                (void)dprintf(exec_err_pipe[1], "Dup stderr fd error: %s", strerror(errno));
                 exit(EXIT_FAILURE);
             }
             goto realexec;
@@ -939,18 +979,18 @@ static int shim_create(shim_create_args *args)
 
         // clear NOTIFY_SOCKET from the env to adapt runc create
         if (unsetenv("NOTIFY_SOCKET") != 0) {
-            (void)dprintf(shim_stderr_pipe[1], "%s: unset env NOTIFY_SOCKET failed %s", args->id, strerror(errno));
+            (void)dprintf(exec_err_pipe[1], "%s: unset env NOTIFY_SOCKET failed %s", args->id, strerror(errno));
             exit(EXIT_FAILURE);
         }
 
         pid = fork();
         if (pid < 0) {
-            (void)dprintf(shim_stderr_pipe[1], "%s: fork shim-process failed %s", args->id, strerror(errno));
+            (void)dprintf(exec_err_pipe[1], "%s: fork shim-process failed %s", args->id, strerror(errno));
             _exit(EXIT_FAILURE);
         }
         if (pid != 0) {
             if (file_write_int(fpid, pid) != 0) {
-                (void)dprintf(shim_stderr_pipe[1], "%s: write %s with %d failed", args->id, fpid, pid);
+                (void)dprintf(exec_err_pipe[1], "%s: write %s with %d failed", args->id, fpid, pid);
             }
             _exit(EXIT_SUCCESS);
         }
@@ -959,35 +999,38 @@ realexec:
         /* real shim process. */
         close(shim_stderr_pipe[0]);
         close(shim_stdout_pipe[0]);
+        close(exec_err_pipe[0]);
 
         if (setsid() < 0) {
-            (void)dprintf(shim_stderr_pipe[1], "%s: failed setsid for process %d", args->id, getpid());
+            (void)dprintf(exec_err_pipe[1], "%s: failed setsid for process %d", args->id, getpid());
             exit(EXIT_FAILURE);
         }
 
         if (util_check_inherited(true, shim_stderr_pipe[1]) != 0) {
-            (void)dprintf(shim_stderr_pipe[1], "close inherited fds failed");
+            (void)dprintf(exec_err_pipe[1], "close inherited fds failed");
             exit(EXIT_FAILURE);
         }
 
         if (setenv(SHIIM_LOG_PATH_ENV, engine_log_path, 1) != 0) {
-            (void)dprintf(shim_stderr_pipe[1], "%s: failed to set SHIIM_LOG_PATH_ENV for process %d", args->id, getpid());
+            (void)dprintf(exec_err_pipe[1], "%s: failed to set SHIIM_LOG_PATH_ENV for process %d", args->id, getpid());
             exit(EXIT_FAILURE);
         }
 
         if (setenv(SHIIM_LOG_LEVEL_ENV, log_level, 1) != 0) {
-            (void)dprintf(shim_stderr_pipe[1], "%s: failed to set SHIIM_LOG_LEVEL_ENV env for process %d", args->id, getpid());
+            (void)dprintf(exec_err_pipe[1], "%s: failed to set SHIIM_LOG_LEVEL_ENV env for process %d", args->id, getpid());
             exit(EXIT_FAILURE);
         }
 
         execvp(SHIM_BINARY, (char * const *)params);
-        (void)dprintf(shim_stderr_pipe[1], "run process: %s failed: %s", SHIM_BINARY, strerror(errno));
+        (void)dprintf(exec_err_pipe[1], "run process: %s failed: %s", SHIM_BINARY, strerror(errno));
         exit(EXIT_FAILURE);
     }
 
     close(shim_stderr_pipe[1]);
     close(shim_stdout_pipe[1]);
-    num = util_read_nointr(shim_stderr_pipe[0], exec_buff, sizeof(exec_buff) - 1);
+    close(exec_err_pipe[1]);
+    num = util_read_nointr(exec_err_pipe[0], exec_buff, sizeof(exec_buff) - 1);
+    close(exec_err_pipe[0]);
 
     status = util_wait_for_pid_status(pid);
     if (status < 0) {
@@ -1032,8 +1075,10 @@ realexec:
 out:
     close(shim_stdout_pipe[0]);
     if (ret != 0) {
-        show_runtime_errlog(args->workdir);
         show_shim_errlog(shim_stderr_pipe[0]);
+        // Since users are more concerned about runtime error information,
+        // the runtime log will overwrite the shim log if it exists.
+        show_runtime_errlog(args->workdir);
         if (args->timeout != NULL) {
             kill(pid, SIGKILL); /* can kill other process? */
         }
@@ -1075,6 +1120,15 @@ static int get_container_process_pid(const char *workdir)
             if (shim_alive(workdir)) {
                 util_usleep_nointerupt(100000);
                 continue;
+            }
+            // If isulad does not read the container process pid, but isulad-shim reads the pid,
+            // and the container process exits, isulad-shim exits accordingly.
+            // At this time, exec should return true, because the container process has been created successfully
+            // and exec is successful, just because The process executes too fast causing isulad to not be read correctly
+            file_read_int(fname, &pid);
+            if (pid != 0) {
+                DEBUG("Process exit and isulad-shim exit");
+                return pid;
             }
             ERROR("failed read pid from dead shim %s", workdir);
             return -1;
@@ -1151,9 +1205,14 @@ int rt_isula_create(const char *id, const char *runtime, const rt_create_params_
     p.isulad_stdin = (char *)params->stdin;
     p.isulad_stdout = (char *)params->stdout;
     p.isulad_stderr = (char *)params->stderr;
+    p.runtime = (char *)runtime;
     p.runtime_args = (char **)runtime_args;
     p.runtime_args_len = runtime_args_len;
     p.attach_socket = attach_socket;
+    p.systemd_cgroup = conf_get_systemd_cgroup();
+#ifdef ENABLE_NO_PIVOT_ROOT
+    p.no_pivot_root = params->no_pivot_root;
+#endif
     copy_process(&p, config->process);
     copy_annotations(&p, config->annotations);
 
@@ -1418,6 +1477,7 @@ static int preparation_exec(const char *id, const char *runtime, const char *wor
     p.isulad_stdout = (char *)params->console_fifos[1];
     p.isulad_stderr = (char *)params->console_fifos[2];
     p.resize_fifo = resize_fifo_dir;
+    p.runtime = (char *)runtime;
     p.runtime_args = (char **)runtime_args;
     p.runtime_args_len = runtime_args_len;
     copy_process(&p, process);
@@ -1498,14 +1558,13 @@ int rt_isula_exec(const char *id, const char *runtime, const rt_exec_params_t *p
     args.exit_code = exit_code;
     args.timeout = timeout;
     ret = shim_create(&args);
-    if (args.shim_exit_code == SHIM_EXIT_TIMEOUT) {
-        ret = -1;
-        isulad_set_error_message("Exec container error;exec timeout");
-        ERROR("isulad-shim %d exit for execing timeout", pid);
-        goto errlog_out;
-    }
     if (ret != 0) {
-        ERROR("%s: failed create shim process for exec %s", id, exec_id);
+        if (args.shim_exit_code == SHIM_EXIT_TIMEOUT) {
+            isulad_set_error_message("Exec container error;exec timeout");
+            ERROR("isulad-shim %d exit for execing timeout", pid);
+        } else {
+            ERROR("%s: failed create shim process for exec %s", id, exec_id);
+        }
         goto errlog_out;
     }
 
@@ -1803,7 +1862,7 @@ static int create_resources_json_file(const char *workdir, const shim_client_cgr
 }
 
 // show std error msg, always return -1.
-static int show_stderr(const char *err)
+static int show_stderr(const char *err, const char *workdir)
 {
     isulad_set_error_message(err);
     return -1;
