@@ -300,7 +300,7 @@ static inline bool is_container_in_sandbox(container_sandbox_info *sandbox)
 {
     return sandbox != NULL && !sandbox->is_sandbox_container;
 }
-#endif
+// #endif
 
 #if defined(__cplusplus) || defined(c_plusplus)
 }
