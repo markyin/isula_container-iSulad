@@ -1699,10 +1699,8 @@ pack_response:
  * Restore
  * generate a new create request
  * read checkpoint tar file -> new configurations
- * re-write cri_v1 methods but remove sandbox configurations
  * call create function
  */
-
 int load_checkpoint_config_files(const char *restore_archive, char **restore_target, oci_runtime_spec **ociconfig,
     host_config **hostconfig, container_config_v2 **configv2, char **error)
 {
@@ -1825,7 +1823,6 @@ out:
     return ret;
 }
 
-
 static int extract_cmd(const char *customconfig_json, container_config *config) {
     if (customconfig_json == NULL || config == NULL) {
         ERROR("Invalid input.\n");
@@ -1843,7 +1840,6 @@ static int extract_cmd(const char *customconfig_json, container_config *config) 
     }
 
     if (temp_config->cmd == NULL || temp_config->cmd_len == 0) {
-        // ERROR("Cmd field is empty.\n");
         free(temp_config);
         return 0;
     }
@@ -1908,14 +1904,10 @@ container_create_request* generate_create_container_request_restore(const contai
     }
 
     // 3. update custom_config
-    // request->customconfig
+    // request->customconfig, only CMD here
     extract_cmd(request->customconfig, container_config_dump);
 
-    // skipped steps 4-5 for sandbox free
-    // 4. update hostconfig
-    // 5. update container name
-
-    // 6. generate variables of container_create_request
+    // 4. generate variables of container_create_request
     restore_request->rootfs = NULL;
     restore_request->restart = NULL;
     restore_request->id = container_config_v2_dump->common_config->name;

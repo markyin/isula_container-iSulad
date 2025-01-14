@@ -431,14 +431,6 @@ message CheckpointResponse {
 
 message RestoreRequest {
 	string restore_archive = 1;
-	// string id = 1;
-	// string rootfs = 2;
-	// Image contains the reference of the image used to build the
-	// specification and snapshots for running this container.
-	//
-	// string image = 3;
-	// string runtime = 4;
-	// string hostconfig = 5;
 	string customconfig = 2;
 }
 

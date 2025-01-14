@@ -37,19 +37,12 @@ int ContainerRestoreService::FillRequestFromgRPC(const containers::RestoreReques
         return -1;
     }
 
-    // if (!request->id().empty()) {
-    //     // tmpreq->id = util_strdup_s(request->id().c_str());
-    // }
-
     if (!request->restore_archive().empty()) {
         tmpreq->restore_archive = util_strdup_s(request->restore_archive().c_str());
-        // COMMAND_ERROR("res arc: %s" , tmpreq->restore_archive);
     }
     if (!request->customconfig().empty()) {
         tmpreq->customconfig = util_strdup_s(request->customconfig().c_str());
-        // COMMAND_ERROR("cus con: %s" , tmpreq->customconfig);
     }
-    // tmpreq->keep_running = request->keep_running();
 
     *static_cast<container_create_request **>(contReq) = tmpreq;
 
@@ -79,7 +72,7 @@ void ContainerRestoreService::FillResponseTogRPC(void *containerRes, containers:
     if (response->id != nullptr) {
         gresponse->set_id(response->id);
     }
-    // ResponseToGrpc(response, gresponse);
+
 }
 
 void ContainerRestoreService::CleanUp(void *containerReq, void *containerRes)

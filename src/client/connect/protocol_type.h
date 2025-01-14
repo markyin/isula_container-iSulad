@@ -601,13 +601,6 @@ struct isula_checkpoint_response {
 
 struct isula_restore_request {
     char *target_file;
-    // char *command;
-    //Create
-    // char *name;
-    // char *rootfs;
-    // char *image;
-    // char *runtime;
-    // char *host_spec_json;
     char *container_spec_json;
 };
 

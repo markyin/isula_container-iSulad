@@ -1684,18 +1684,10 @@ public:
         }
         if (request->target_file != nullptr) {
             grequest->set_restore_archive(request->target_file);
-            // COMMAND_ERROR("restore arc: %s", grequest->restore_archive().c_str());
         }
-        // if (request->runtime != nullptr) {
-        //     grequest->set_runtime(request->runtime);
-        // }
         if (request->container_spec_json != nullptr) {
             grequest->set_customconfig(request->container_spec_json);
-            // COMMAND_ERROR("cus conf: %s", grequest->customconfig().c_str());
         }
-        // if (request->host_spec_json != nullptr) {
-        //     grequest->set_hostconfig(request->host_spec_json);
-        // }
         return 0;
     }
 
@@ -1715,14 +1707,6 @@ public:
     {
         int nret = -1;
 
-        // if (req.rootfs().empty() && req.image().empty()) {
-        //     ERROR("Missing container rootfs or image arguments in the request");
-        //     return nret;
-        // }
-        // if (req.hostconfig().empty()) {
-        //     ERROR("Missing hostconfig in the request");
-        //     return nret;
-        // }
         if (req.customconfig().empty()) {
             COMMAND_ERROR("log init failed");
             ERROR("Missing customconfig in the request");

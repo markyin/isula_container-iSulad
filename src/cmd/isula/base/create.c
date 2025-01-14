@@ -1784,7 +1784,7 @@ int cmd_create_main(int argc, const char **argv)
         goto out;
     }
     printf("%s\n", g_cmd_create_args.name);
-    nret = EXIT_SUCCESS;   
+    nret = EXIT_SUCCESS;
 out:
     exit(nret);
 }

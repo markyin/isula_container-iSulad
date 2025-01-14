@@ -724,7 +724,7 @@ ContainerManagerService::GenerateCreateContainerRequest(sandbox::Sandbox &sandbo
 
     custom_config =
         GenerateCreateContainerCustomConfig(cname, sandbox.GetId(), containerConfig, podSandboxConfig, error);
-    if (error.NotEmpty()) { 
+    if (error.NotEmpty()) {
         goto cleanup;
     }
 
@@ -815,7 +815,6 @@ std::string ContainerManagerService::CreateContainer(const std::string &podSandb
     }
 #endif
 
-    request = GenerateCreateContainerRequest(*sandbox, containerConfig, podSandboxConfig, error);
     if (error.NotEmpty()) {
         error.SetError("Failed to generate create container request");
         goto cleanup;

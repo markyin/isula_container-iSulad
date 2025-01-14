@@ -28,11 +28,7 @@
 #include "connect.h"
 #include "create.h"
 #include "isula_container_spec.h"
-// #ifdef ENABLE_NATIVE_NETWORK
-// #include "utils_port.h"
-// #endif
 
-// isula_container_config_t *request_pack_custom_conf(const struct client_arguments *args);
 const char g_cmd_restore_desc[] = "Restore a container from checkpoint";
 const char g_cmd_restore_usage[] = "restore [OPTIONS] -i /path/to/checkpoint.tar [COMMAND]";
 
@@ -46,7 +42,6 @@ static int client_restore(struct client_arguments *args)
     struct isula_restore_response *response = NULL;
     isula_container_config_t *container_spec = NULL;
     client_connect_config_t config = { 0 };
-    // isula_host_config_t *host_spec = NULL;
 
     (void)memset(&request, 0, sizeof(request));
     response = util_common_calloc_s(sizeof(struct isula_restore_response));

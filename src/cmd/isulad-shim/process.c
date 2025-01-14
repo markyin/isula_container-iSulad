@@ -1300,7 +1300,6 @@ static void get_runtime_cmd(process_t *p, const char *log_path, const char *pid_
         if (p->state->systemd_cgroup) {
             params[i++] = "--systemd-cgroup";
         }
-        params[i++] = "create";
         params[i++] = "--bundle";
         params[i++] = p->bundle;
 #ifdef ENABLE_NO_PIVOT_ROOT
