@@ -16,7 +16,10 @@
 
 set +e
 set -x
-
+# If PARALLEL_JOBS is empty, use default value
+if [ -z "${PARALLEL_JOBS}" ]; then
+    PARALLEL_JOBS=$(nproc)
+fi
 support_shim_v2=0
 
 export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH
@@ -59,7 +62,7 @@ git clone https://gitee.com/openeuler/lcr.git
 pushd lcr
 mkdir build && pushd build
 cmake -DENABLE_UT=ON ../
-make -j2 && make install
+make -j ${PARALLEL_JOBS} && make install
 ctest -V
 popd
 popd
@@ -68,7 +71,7 @@ git clone https://gitee.com/openeuler/iSulad.git
 pushd iSulad
 mkdir build && pushd build
 cmake -DENABLE_UT=ON -DENABLE_GRPC_REMOTE_CONNECT=ON ../
-make -j2 && make install
+make -j ${PARALLEL_JOBS} && make install
 ctest -V
 popd
 popd

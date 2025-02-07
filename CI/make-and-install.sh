@@ -20,6 +20,10 @@ cd ${PWD}
 
 set -xe
 
+# If PARALLEL_JOBS is empty, use default value
+if [ -z "${PARALLEL_JOBS}" ]; then
+    PARALLEL_JOBS=$(nproc)
+fi
 # install depend libs
 builddir=`env | grep BUILDDIR | awk -F '=' '{print $2}'`
 restbuilddir=${builddir}/rest
@@ -73,7 +77,7 @@ sed -i 's/fd == STDIN_FILENO || fd == STDOUT_FILENO || fd == STDERR_FILENO/fd ==
 rm -rf build
 mkdir build && cd build
 cmake -DCMAKE_BUILD_TYPE=Debug -DENABLE_UT=ON -DENABLE_CRI_API_V1=ON -DENABLE_CDI=ON -DENABLE_SHIM_V2=ON -DENABLE_METRICS=ON ..
-make -j $(nproc)
+make -j ${PARALLEL_JOBS}
 make install
 ctest -E "driver_devmapper_ut" -T memcheck --output-on-failure
 echo_success "===================RUN DT-LLT TESTCASES END========================="
@@ -84,7 +88,7 @@ rm -rf build
 mkdir build
 cd build
 cmake -DCMAKE_BUILD_TYPE=Debug -DENABLE_FUZZ=ON ..
-make -j $(nproc)
+make -j ${PARALLEL_JOBS}
 
 # build rest version
 cd $ISULAD_COPY_PATH
@@ -92,7 +96,7 @@ rm -rf build
 mkdir build
 cd build
 cmake -DLIB_INSTALL_DIR=${restbuilddir}/lib -DCMAKE_INSTALL_PREFIX=${restbuilddir} -DCMAKE_INSTALL_SYSCONFDIR=${restbuilddir}/etc -DENABLE_EMBEDDED=ON -DENABLE_GRPC=OFF -DDISABLE_OCI=ON ..
-make -j $(nproc)
+make -j ${PARALLEL_JOBS}
 make install
 sed -i 's/"log-driver": "stdout"/"log-driver": "file"/g' ${restbuilddir}/etc/isulad/daemon.json
 sed -i "/registry-mirrors/a\        \"https://hub.oepkgs.net\"" ${restbuilddir}/etc/isulad/daemon.json
@@ -107,6 +111,6 @@ if [[ ${enable_gcov} -ne 0 ]]; then
 else
   cmake -DLIB_INSTALL_DIR=${builddir}/lib -DCMAKE_INSTALL_PREFIX=${builddir} -DCMAKE_INSTALL_SYSCONFDIR=${builddir}/etc -DENABLE_EMBEDDED=ON -DENABLE_METRICS=ON -DENABLE_REMOTE_LAYER_STORE=ON -DENABLE_CRI_API_V1=ON -DENABLE_CDI=ON -DENABLE_GRPC_REMOTE_CONNECT=ON ..
 fi
-make -j $(nproc)
+make -j ${PARALLEL_JOBS}
 make install
 sed -i "/registry-mirrors/a\        \"https://hub.oepkgs.net\"" ${builddir}/etc/isulad/daemon.json

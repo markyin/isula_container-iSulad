@@ -24,6 +24,8 @@
 FROM	ubuntu:lunar
 MAINTAINER WuJing <wujing50@huawei.com>
 
+#PARALLEL_JOBS can be defined by users. The default value is $(nproc).
+ARG PARALLEL_JOBS=$(nproc)
 ENV TZ=Asia/Shanghai
 
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
@@ -118,7 +120,7 @@ RUN export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH && \
         mkdir build && \
         cd build && \
         cmake -D EVHTP_BUILD_SHARED=on -D EVHTP_DISABLE_SSL=on ../ && \
-        make -j $(nproc) && \
+        make -j ${PARALLEL_JOBS} && \
         make install && \
         ldconfig
 

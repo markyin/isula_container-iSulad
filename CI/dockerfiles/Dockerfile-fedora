@@ -23,6 +23,9 @@
 FROM fedora:38
 MAINTAINER haozi007 <liuhao27@huawei.com>
 
+#PARALLEL_JOBS can be defined by users. The default value is $(nproc).
+ARG PARALLEL_JOBS=$(nproc)
+
 # if set proxy, need add no_proxy
 # ENV no_proxy=127.0.0.1
 # if you run CI in intranet, you need set proxy
@@ -134,7 +137,7 @@ RUN export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH && \
         mkdir build && \
         cd build && \
         cmake -D EVHTP_BUILD_SHARED=on -D EVHTP_DISABLE_SSL=on ../ && \
-        make -j $(nproc) && \
+        make -j ${PARALLEL_JOBS} && \
         make install && \
         ldconfig
 

@@ -19,6 +19,9 @@
 ##- @Create: 2023-06-05
 #######################################################################
 
+PARALLEL_JOBS=1
+#PARALLEL_JOBS=$(nproc)
+
 declare -r curr_path=$(dirname $(readlink -f "$0"))
 source ./helpers.sh
 data_path=$(realpath $curr_path/container_cases/criconfigs)
@@ -69,7 +72,7 @@ function pre_test() {
     go version
     cd cri-tools
     git checkout ${VERSION}
-    make -j $nproc
+    make -j ${PARALLEL_JOBS}
     echo "make cri-tools: $?"
     cp ./build/bin/critest ${builddir}/bin/
 

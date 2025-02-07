@@ -16,6 +16,10 @@
 set -xe
 umask 0022
 
+# If PARALLEL_JOBS is empty, use default value
+if [ -z "${PARALLEL_JOBS}" ]; then
+    PARALLEL_JOBS=$(nproc)
+fi
 builddir=`env | grep BUILDDIR | awk -F '=' '{print $2}'`
 if [ "x$builddir" == "x" ];then
     builddir=/usr/local
@@ -46,7 +50,7 @@ function make_crictl()
     cd cri-tools
     # update crictl to 1.25, used to test cri v1 alpha and cri v1.
     git checkout v1.25.0
-    make -j $nproc
+    make -j ${PARALLEL_JOBS}
     echo "make cri-tools: $?"
     cp ./build/bin/crictl ${builddir}/bin/
 }
@@ -121,7 +125,7 @@ sed -i 's/fd == STDIN_FILENO || fd == STDOUT_FILENO || fd == STDERR_FILENO/fd ==
 mkdir -p build
 cd build
 cmake -DENABLE_UT=ON -DLIB_INSTALL_DIR=${builddir}/lib -DCMAKE_INSTALL_PREFIX=${builddir} ../
-make -j $(nproc)
+make -j ${PARALLEL_JOBS}
 make install
 cd -
 ldconfig
@@ -177,7 +181,7 @@ ldconfig
 cd ~
 git clone https://gitee.com/jingwoo/cricli.git
 cd cricli
-make -j $(nproc)
+make -j ${PARALLEL_JOBS}
 cp cricli ${builddir}/bin
 cd -
 
