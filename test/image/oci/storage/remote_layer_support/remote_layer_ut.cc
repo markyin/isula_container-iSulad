@@ -383,7 +383,7 @@ static bool remove_layer(const char *path_name, const struct dirent *sub_dir, vo
     path = util_path_join((char *)context, sub_dir->d_name);
 
     if (util_recursive_remove_path(path) != 0) {
-        return -1;
+        return false;
     }
 
     free(path);
