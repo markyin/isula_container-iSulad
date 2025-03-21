@@ -926,9 +926,9 @@ bool util_new_network_port(const char *proto, const char *port, struct network_p
     }
 
     if (work->start == work->end) {
-        ret = sprintf(buff, "%zu/%s", work->start, proto) > 0;
+        ret = sprintf(buff, "%lu/%s", work->start, proto) > 0;
     } else {
-        ret = sprintf(buff, "%zu-%zu/%s", work->start, work->end, proto) > 0;
+        ret = sprintf(buff, "%lu-%lu/%s", work->start, work->end, proto) > 0;
     }
     if (!ret) {
         ERROR("format port failed");
