@@ -47,6 +47,8 @@ rm -rf ${TESTCASE_ASSIGN}_*
 # #Run this file will generate default BASE_IMAGE and auto run isulad unit tests
 # #You should cd the root path of isulad, and run:
 # ./CI/build.sh
+# #PARALLEL_JOBS_INPUT is an environment variable that specifies the number of cores after "make -j" in the build script.
+# PARALLEL_JOBS_INPUT can be omitted. Subsequent scripts will use "make -j $(nproc)" by default.
 
 declare -a modules
 declare -g container_nums=0
@@ -288,7 +290,7 @@ function make_sure_cgroup()
 
 function make_base_image()
 {
-    docker build -t ${BASE_IMAGE} -f ${DockerFile} .
+    docker build --build-arg PARALLEL_JOBS=${PARALLEL_JOBS_INPUT} -t ${BASE_IMAGE} -f ${DockerFile} .
 }
 
 make_sure_cgroup
@@ -369,7 +371,7 @@ docker cp ${CIDIR}/testcase_assign_R1 ${copycontainer}:/root
 echo_success "Run container ${copycontainer} success"
 
 # make and install in rest container
-docker exec -e TOPDIR=${src_code_dir} -e BUILDDIR=${cptemp} ${copycontainer} bash ${make_script}
+docker exec -e TOPDIR=${src_code_dir} -e BUILDDIR=${cptemp} -e PARALLEL_JOBS="${PARALLEL_JOBS_INPUT}" ${copycontainer} bash ${make_script}
 if [ $? -ne 0 ];then
     echo_error "Make and install failed in container ${copycontainer}"
     rm -rf ${cptemp}

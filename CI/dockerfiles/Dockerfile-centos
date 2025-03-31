@@ -23,6 +23,8 @@
 
 FROM	centos:7.6.1810
 MAINTAINER LiFeng <lifeng68@huawei.com>
+#PARALLEL_JOBS can be defined by users. The default value is $(nproc).
+ARG PARALLEL_JOBS=$(nproc)
 
 RUN sed -i 's/mirror.centos.org/archive.kernel.org\/centos-vault/g' /etc/yum.repos.d/*.repo
 RUN sed -i s/^#.*baseurl=http/baseurl=http/g /etc/yum.repos.d/*.repo
@@ -149,7 +151,7 @@ RUN set -x && \
 	cd protobuf-3.9.0 && \
 	./autogen.sh && \
 	./configure && \
-	make -j $(nproc) && \
+	make -j ${PARALLEL_JOBS} && \
 	make install && \
 	ldconfig
 
@@ -164,7 +166,7 @@ RUN export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH && \
 	cd c-ares-1.15.0 && \
 	autoreconf -if && \
 	./configure --enable-shared --disable-dependency-tracking && \
-	make -j $(nproc) && \
+	make -j ${PARALLEL_JOBS} && \
 	make install && \
 	ldconfig
 	
@@ -177,7 +179,7 @@ RUN export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH && \
 	git checkout -b openEuler-20.03-LTS-tag openEuler-20.03-LTS-tag && \
 	tar -xzvf grpc-1.22.0.tar.gz && \
 	cd grpc-1.22.0 && \
-	make -j $(nproc) && \
+	make -j ${PARALLEL_JOBS} && \
 	make install && \
 	ldconfig
 
@@ -192,7 +194,7 @@ RUN export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH && \
 	cd libevent-2.1.11-stable && \
 	./autogen.sh && \
 	./configure && \
-	make -j $(nproc) && \
+	make -j ${PARALLEL_JOBS} && \
 	make install && \
 	ldconfig
 
@@ -211,7 +213,7 @@ RUN export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH && \
 	mkdir build && \
 	cd build && \
 	cmake -D EVHTP_BUILD_SHARED=on -D EVHTP_DISABLE_SSL=on ../ && \
-	make -j $(nproc) && \
+	make -j ${PARALLEL_JOBS} && \
 	make install && \
 	ldconfig
 
@@ -254,7 +256,7 @@ RUN export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH && \
     	-D LWS_WITHOUT_TEST_SERVER_EXTPOLL=ON \
     	-D LWS_WITHOUT_TEST_PING=ON \
     	-D LWS_WITHOUT_TEST_CLIENT=ON .. && \
-	make -j $(nproc) && \
+	make -j ${PARALLEL_JOBS} && \
 	make install && \
 	ldconfig
 
@@ -274,7 +276,7 @@ RUN export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH && \
 	mkdir -p build && \
 	cd build && \
 	cmake -DBUILD_SHARED_LIBS=ON ../ && \
-	make -j $(nproc) && \
+	make -j ${PARALLEL_JOBS} && \
 	make install && \
 	ldconfig
 
@@ -290,7 +292,7 @@ RUN export PKG_CONFIG_PATH=/usr/local/lib/pkgconfig:$PKG_CONFIG_PATH && \
         patch -p1 -F1 -s < ../libarchive-uninitialized-value.patch && \
         cd build && \
         cmake -DCMAKE_USE_SYSTEM_LIBRARIES=ON ../ && \
-        make -j $(nproc) && \
+        make -j ${PARALLEL_JOBS} && \
         make install && \
         ldconfig
 
