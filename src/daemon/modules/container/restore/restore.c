@@ -24,6 +24,7 @@
 #include <isula_libutils/container_config_v2.h>
 #include <isula_libutils/host_config.h>
 #include <isula_libutils/log.h>
+#include <isula_libutils/auto_cleanup.h>
 
 #include "isulad_config.h"
 
@@ -44,6 +45,8 @@
 #include "utils_file.h"
 #include "utils_timestamp.h"
 #include "id_name_manager.h"
+#include "cgroup.h"
+#include "specs_api.h"
 
 /* restore supervisor */
 static int restore_supervisor(const container_t *cont)
@@ -57,6 +60,10 @@ static int restore_supervisor(const container_t *cont)
     char *statepath = cont->state_path;
     char *runtime = cont->runtime;
     pid_ppid_info_t pid_info = { 0 };
+    rt_detect_process_params_t params = {
+        .pid = cont->state->state->pid,
+        .start_time = cont->state->state->start_time,
+    };
 
     nret = snprintf(container_state, sizeof(container_state), "%s/%s", statepath, id);
     if (nret < 0 || (size_t)nret >= sizeof(container_state)) {
@@ -79,7 +86,7 @@ static int restore_supervisor(const container_t *cont)
         goto out;
     }
 
-    if (!util_process_alive(cont->state->state->pid, cont->state->state->start_time)) {
+    if (runtime_detect_process(id, runtime, &params) != 0) {
         ERROR("Container %s pid %d already dead, skip add supervisor", id, cont->state->state->pid);
         close(exit_fifo_fd);
         ret = -1;
@@ -91,8 +98,9 @@ static int restore_supervisor(const container_t *cont)
     pid_info.start_time = cont->state->state->start_time;
     pid_info.pstart_time = cont->state->state->p_start_time;
 
-    if (container_supervisor_add_exit_monitor(exit_fifo_fd, &pid_info, id, runtime)) {
+    if (container_supervisor_add_exit_monitor(exit_fifo_fd, exit_fifo, &pid_info, cont)) {
         ERROR("Failed to add exit monitor to supervisor");
+        close(exit_fifo_fd);
         ret = -1;
         goto out;
     }
@@ -109,8 +117,10 @@ static int post_stopped_container_to_gc(const char *id, const char *runtime, con
 {
     int ret = 0;
     pid_ppid_info_t pid_info = { 0 };
+    rt_read_pid_ppid_info_params_t params = { 0 };
+    params.pid = old_pid_info->pid;
 
-    (void)util_read_pid_ppid_info(old_pid_info->pid, &pid_info);
+    (void)runtime_read_pid_ppid_info(id, runtime, &params, &pid_info);
     if (pid_info.ppid == 0) {
         pid_info.ppid = old_pid_info->ppid;
         pid_info.pstart_time = old_pid_info->pstart_time;
@@ -177,9 +187,15 @@ static void restore_stopped_container(Container_Status status, const container_t
     pid_ppid_info_t pid_info = { 0 };
 
     if (status != CONTAINER_STATUS_STOPPED && status != CONTAINER_STATUS_CREATED) {
-        if (util_process_alive(cont->state->state->pid, cont->state->state->start_time)) {
+        rt_detect_process_params_t params = {
+            .pid = cont->state->state->pid,
+            .start_time = cont->state->state->start_time,
+        };
+        if (runtime_detect_process(id, cont->runtime, &params) == 0) {
             pid_info.pid = cont->state->state->pid;
+            pid_info.start_time = cont->state->state->start_time;
         }
+
         if (util_process_alive(cont->state->state->p_pid, cont->state->state->p_start_time)) {
             pid_info.ppid = cont->state->state->p_pid;
             pid_info.pstart_time = cont->state->state->p_start_time;
@@ -201,8 +217,11 @@ static void restore_running_container(Container_Status status, container_t *cont
     int nret = 0;
     const char *id = cont->common_config->id;
     pid_ppid_info_t pid_info = { 0 };
+    rt_read_pid_ppid_info_params_t params = {
+        .pid = info->pid,
+    };
 
-    nret = util_read_pid_ppid_info(info->pid, &pid_info);
+    nret = runtime_read_pid_ppid_info(id, cont->runtime, &params, &pid_info);
     if (nret == 0) {
         try_to_set_container_running(status, cont, &pid_info);
         container_state_reset_has_been_manual_stopped(cont->state);
@@ -231,10 +250,13 @@ static void restore_paused_container(Container_Status status, container_t *cont,
     int nret = 0;
     const char *id = cont->common_config->id;
     pid_ppid_info_t pid_info = { 0 };
+    rt_read_pid_ppid_info_params_t params = {
+        .pid = info->pid,
+    };
 
     container_state_set_paused(cont->state);
 
-    nret = util_read_pid_ppid_info(info->pid, &pid_info);
+    nret = runtime_read_pid_ppid_info(id, cont->runtime, &params, &pid_info);
     if (nret == 0) {
         try_to_set_paused_container_pid(status, cont, &pid_info);
         container_state_reset_has_been_manual_stopped(cont->state);

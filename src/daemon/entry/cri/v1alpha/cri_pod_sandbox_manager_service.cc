@@ -655,19 +655,36 @@ auto PodSandboxManagerService::RunPodSandbox(const runtime::v1alpha2::PodSandbox
         }
     }
 
-    // Step 7: Setup networking for the sandbox.
-    SetupSandboxNetwork(config, response_id, inspect_data, networkOptions, stdAnnos, network_setting_json, error);
-    if (error.NotEmpty()) {
-        goto cleanup_ns;
+    // Step 7: According to the annotation and network namespace mode,
+    //         determine the order of start sandbox and setup network.
+    if (CRIHelpers::SetupNetworkFirst(stdAnnos)) {
+        // Step 7.1: Setup networking for the sandbox, and then start the sandbox container.
+        SetupSandboxNetwork(config, response_id, inspect_data, networkOptions, stdAnnos, network_setting_json, error);
+        if (error.NotEmpty()) {
+            goto cleanup_ns;
+        }
+
+        StartSandboxContainer(response_id, error);
+        if (error.NotEmpty()) {
+            goto cleanup_network;
+        }
+    } else {
+        // Step 7.2: (Default)Start the sandbox container, and then setup networking for the sandbox.
+        StartSandboxContainer(response_id, error);
+        if (error.NotEmpty()) {
+            goto cleanup_ns;
+        }
+
+        SetupSandboxNetwork(config, response_id, inspect_data, networkOptions, stdAnnos, network_setting_json, error);
+        if (error.NotEmpty()) {
+            Errors stopError;
+            StopContainerHelper(response_id, stopError);
+            WARN("Error stop container: %s: %s", response_id.c_str(), stopError.GetCMessage());
+            goto cleanup_ns;
+        }
     }
 
-    // Step 8: Start the sandbox container.
-    StartSandboxContainer(response_id, error);
-    if (error.NotEmpty()) {
-        goto cleanup_network;
-    }
-
-    // Step 9: Save network settings json to disk
+    // Step 8: Save network settings json to disk
     if (namespace_is_cni(inspect_data->host_config->network_mode)) {
         Errors tmpErr;
         UpdatePodSandboxNetworkSettings(response_id, network_setting_json, tmpErr);
@@ -809,6 +826,7 @@ auto PodSandboxManagerService::ClearCniNetwork(const std::string &realSandboxID,
                                                /*error*/) -> int
 {
     Errors networkErr;
+    char real_path[PATH_MAX] = { 0 };
 
     bool ready = GetNetworkReady(realSandboxID, networkErr);
     if (hostNetwork || (!ready && networkErr.Empty())) {
@@ -828,6 +846,17 @@ auto PodSandboxManagerService::ClearCniNetwork(const std::string &realSandboxID,
     std::string netnsPath = GetSandboxKey(inspect_data);
     if (netnsPath.size() == 0) {
         ERROR("Failed to get network namespace path");
+        goto cleanup;
+    }
+
+    if (realpath(netnsPath.c_str(), real_path) == NULL) {
+        ERROR("Failed to get %s realpath", netnsPath.c_str());
+    }
+
+    // If the network namespace is not mounted, the network has been cleaned up
+    // and there is no need to call the cni plugin.
+    if (strlen(real_path) != 0 && !util_detect_mounted(real_path)) {
+        ERROR("Network namespace %s not exist", real_path);
         goto cleanup;
     }
 
@@ -1328,18 +1357,7 @@ void PodSandboxManagerService::GetPodSandboxCgroupMetrics(const container_inspec
         return;
     }
 
-    auto cgroupVersion = common_get_cgroup_version();
-    if (cgroupVersion < 0) {
-        error.Errorf("Invalid cgroup version");
-        return;
-    }
-
-    if (cgroupVersion == CGROUP_VERSION_1) {
-        nret = common_get_cgroup_v1_metrics(cgroupParent, &cgroupMetrics);
-    } else {
-        // todo: get cgroup v2 metrics
-    }
-
+    nret = common_get_cgroup_metrics(cgroupParent, &cgroupMetrics);
     if (nret != 0) {
         error.Errorf("Failed to get cgroup metrics");
     }
@@ -1555,7 +1573,7 @@ void PodSandboxManagerService::PodSandboxStatsToGRPC(const std::string &id, cons
         return;
     }
 
-    podStats = move(podStatsPtr);
+    podStats = std::move(podStatsPtr);
     return;
 }
 
@@ -1565,7 +1583,7 @@ auto PodSandboxManagerService::PodSandboxStats(const std::string &podSandboxID,
 {
     Errors tmpErr;
     container_inspect *inspectData { nullptr };
-    cgroup_metrics_t cgroupMetrics { 0 };
+    cgroup_metrics_t cgroupMetrics {{ 0 }};
     std::vector<Network::NetworkInterfaceStats> netMetrics;
     std::map<std::string, std::string> annotations;
     std::unique_ptr<runtime::v1alpha2::PodSandboxStats> podStats { nullptr };
@@ -1715,7 +1733,7 @@ void PodSandboxManagerService::ListPodSandboxStats(const runtime::v1alpha2::PodS
             continue;
         }
 
-        podsStats.push_back(move(podStats));
+        podsStats.push_back(std::move(podStats));
     }
 }
 

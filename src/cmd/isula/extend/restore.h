@@ -9,8 +9,8 @@
  * PURPOSE.
  * See the Mulan PSL v2 for more details.
  * Author: lihaocheng
- * Create: 2024-03-14
- * Description: provide container restore command line definitions
+ * Create: 2024-03-06
+ * Description: provide container restore definition
  ******************************************************************************/
 #ifndef CMD_ISULA_EXTEND_RESTORE_H
 #define CMD_ISULA_EXTEND_RESTORE_H

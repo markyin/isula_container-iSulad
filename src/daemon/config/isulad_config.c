@@ -398,12 +398,12 @@ char *conf_get_sandbox_rootpath(void)
         ERROR("Get rootpath failed");
         return epath;
     }
-    if (strlen(rootpath) > (PATH_MAX - strlen(ENGINE_ROOTPATH_NAME)) - 2) {
+    if (strlen(rootpath) > (PATH_MAX - strlen(SANDBOX_ROOTPATH_NAME)) - 2) {
         ERROR("Root path is too long");
         return epath;
     }
     // rootpath + "/" + SANDBOX_ROOTPATH_NAME + "/0"
-    len = strlen(rootpath) + 1 + strlen(ENGINE_ROOTPATH_NAME) + 1;
+    len = strlen(rootpath) + 1 + strlen(SANDBOX_ROOTPATH_NAME) + 1;
     epath = util_smart_calloc_s(sizeof(char), len);
     if (epath == NULL) {
         ERROR("Out of memory");
@@ -456,6 +456,175 @@ out:
     (void)isulad_server_conf_unlock();
     return path;
 }
+
+#ifdef ENABLE_NRI
+bool conf_get_nri_support(void)
+{
+    bool nri_support = false;
+    struct service_arguments *conf = NULL;
+
+    if (isulad_server_conf_rdlock() != 0) {
+        return false;
+    }
+
+    conf = conf_get_server_conf();
+    if (conf == NULL || conf->json_confs == NULL) {
+        goto out;
+    }
+
+    nri_support = conf->json_confs->nri_support;
+
+out:
+    (void)isulad_server_conf_unlock();
+    return nri_support;
+}
+
+bool conf_get_nri_external_support(void)
+{
+    bool nri_external_support = false;
+    struct service_arguments *conf = NULL;
+
+    if (isulad_server_conf_rdlock() != 0) {
+        return false;
+    }
+
+    conf = conf_get_server_conf();
+    if (conf == NULL || conf->json_confs == NULL) {
+        goto out;
+    }
+
+    nri_external_support = conf->json_confs->disable_connections;
+
+out:
+    (void)isulad_server_conf_unlock();
+    return !nri_external_support;
+}
+
+char *conf_get_nri_plugin_config_path(void)
+{
+    char *path = NULL;
+    struct service_arguments *conf = NULL;
+
+    if (isulad_server_conf_rdlock() != 0) {
+        return NULL;
+    }
+
+    conf = conf_get_server_conf();
+    if (conf == NULL || conf->json_confs == NULL || conf->json_confs->plugin_config_path == NULL) {
+        path = util_strdup_s(DEFAULT_PLUGIN_CONFIG_PATH);
+        goto out;
+    }
+
+    path = util_strdup_s(conf->json_confs->plugin_config_path);
+
+out:
+    (void)isulad_server_conf_unlock();
+    return path;
+}
+
+char *conf_get_nri_plugin_path(void)
+{
+    char *path = NULL;
+    struct service_arguments *conf = NULL;
+
+    if (isulad_server_conf_rdlock() != 0) {
+        return NULL;
+    }
+
+    conf = conf_get_server_conf();
+    if (conf == NULL || conf->json_confs == NULL) {
+        goto out;
+    }
+
+    if (conf->json_confs->plugin_path == NULL) {
+        path = util_strdup_s(DEFAULT_PLUGIN_PATH);
+        goto out;
+    }
+
+    path = util_strdup_s(conf->json_confs->plugin_path);
+
+out:
+    (void)isulad_server_conf_unlock();
+    return path;
+}
+
+char *conf_get_socket_path(void)
+{
+    char *path = NULL;
+    struct service_arguments *conf = NULL;
+
+    if (isulad_server_conf_rdlock() != 0) {
+        return NULL;
+    }
+
+    conf = conf_get_server_conf();
+    if (conf == NULL || conf->json_confs == NULL) {
+        goto out;
+    }
+
+    if (conf->json_confs->nri_socket_path == NULL) {
+        path = util_strdup_s(DEFAULT_SOCKET_PATH);
+        goto out;
+    }
+
+    path = util_strdup_s(conf->json_confs->nri_socket_path);
+
+out:
+    (void)isulad_server_conf_unlock();
+    return path;
+}
+
+uint64_t conf_get_nri_plugin_registration_timeout(void)
+{
+    uint64_t timeout = false;
+    struct service_arguments *conf = NULL;
+
+    if (isulad_server_conf_rdlock() != 0) {
+        return false;
+    }
+
+    conf = conf_get_server_conf();
+    if (conf == NULL || conf->json_confs == NULL) {
+        goto out;
+    }
+
+    if (conf->json_confs->plugin_registration_timeout == 0) {
+        timeout = DEFAULT_PLUGIN_REGISTRY_TIMEOUT;
+        goto out;
+    }
+
+    timeout = conf->json_confs->plugin_registration_timeout;
+
+out:
+    (void)isulad_server_conf_unlock();
+    return timeout;
+}
+uint64_t conf_get_nri_plugin_requst_timeout(void)
+{
+    uint64_t timeout = false;
+    struct service_arguments *conf = NULL;
+
+    if (isulad_server_conf_rdlock() != 0) {
+        return false;
+    }
+
+    conf = conf_get_server_conf();
+    if (conf == NULL || conf->json_confs == NULL) {
+        goto out;
+    }
+
+    if (conf->json_confs->plugin_requst_timeout == 0) {
+        timeout = DEFAULT_PLUGIN_REQUST_TIMEOUT;
+        goto out;
+    }
+
+    timeout = conf->json_confs->plugin_requst_timeout;
+
+out:
+    (void)isulad_server_conf_unlock();
+    return timeout;
+}
+#endif
 #endif
 
 /* conf get isulad rootdir */
@@ -1757,10 +1926,24 @@ int merge_json_confs_into_global(struct service_arguments *args)
     args->json_confs->runtimes = tmp_json_confs->runtimes;
     tmp_json_confs->runtimes = NULL;
 #ifdef ENABLE_CRI_API_V1
+#ifdef ENABLE_SANDBOXER
     args->json_confs->cri_sandboxers = tmp_json_confs->cri_sandboxers;
     tmp_json_confs->cri_sandboxers = NULL;
-    args->json_confs->enable_cri_v1 = tmp_json_confs->enable_cri_v1;
 #endif
+    args->json_confs->enable_cri_v1 = tmp_json_confs->enable_cri_v1;
+#ifdef ENABLE_NRI
+    args->json_confs->nri_support = tmp_json_confs->nri_support;
+    args->json_confs->disable_connections = tmp_json_confs->disable_connections;
+    override_string_value(&args->json_confs->plugin_config_path, &tmp_json_confs->plugin_config_path);
+    override_string_value(&args->json_confs->plugin_path, &tmp_json_confs->plugin_path);
+    args->json_confs->plugin_registration_timeout = tmp_json_confs->plugin_registration_timeout;
+    args->json_confs->plugin_requst_timeout = tmp_json_confs->plugin_requst_timeout;
+    // Setting socket plugin path is not supported now
+#endif
+    args->json_confs->enable_pod_events = tmp_json_confs->enable_pod_events;
+#endif
+
+    args->json_confs->systemd_cgroup = tmp_json_confs->systemd_cgroup;
 
     if (merge_cri_runtimes_into_global(args, tmp_json_confs)) {
         ret = -1;
@@ -1826,6 +2009,14 @@ int merge_json_confs_into_global(struct service_arguments *args)
 #ifdef ENABLE_METRICS
     args->json_confs->metrics_port = tmp_json_confs->metrics_port;
 #endif
+
+#ifdef ENABLE_CDI
+    args->json_confs->enable_cdi = tmp_json_confs->enable_cdi;
+    args->json_confs->cdi_spec_dirs = tmp_json_confs->cdi_spec_dirs;
+    tmp_json_confs->cdi_spec_dirs = NULL;
+    args->json_confs->cdi_spec_dirs_len = tmp_json_confs->cdi_spec_dirs_len;
+    tmp_json_confs->cdi_spec_dirs_len = 0;
+#endif /* ENABLE_CDI */
 
 out:
     free(err);
@@ -1894,4 +2085,25 @@ out:
 isulad_daemon_constants *get_isulad_daemon_constants(void)
 {
     return g_isulad_daemon_constants;
+}
+
+bool conf_get_systemd_cgroup()
+{
+    bool systemd_cgroup = false;
+    struct service_arguments *conf = NULL;
+
+    if (isulad_server_conf_rdlock() != 0) {
+        return false;
+    }
+
+    conf = conf_get_server_conf();
+    if (conf == NULL || conf->json_confs == NULL) {
+        goto out;
+    }
+
+    systemd_cgroup = conf->json_confs->systemd_cgroup;
+
+out:
+    (void)isulad_server_conf_unlock();
+    return systemd_cgroup;
 }

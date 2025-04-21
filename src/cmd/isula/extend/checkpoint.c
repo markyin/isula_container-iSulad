@@ -10,7 +10,7 @@
  * See the Mulan PSL v2 for more details.
  * Author: lihaocheng
  * Start: 2024-03-14
- * Description: provide container checkpoint command line functions
+ * Description: provide container checkpoint functions
  ******************************************************************************/
 #include "checkpoint.h"
 
@@ -50,6 +50,7 @@ static int client_checkpoint(const struct client_arguments *args)
     request.name = args->name;
     request.target_file = args->file;
     request.keep_running = true;
+    // request.
 
     ops = get_connect_client_ops();
     if (ops == NULL || !ops->container.checkpoint) {
@@ -64,6 +65,7 @@ static int client_checkpoint(const struct client_arguments *args)
         client_print_error(response->cc, response->server_errono, response->errmsg);
     }
 out:
+    // isula_checkpoint_request_free(request);
     isula_checkpoint_response_free(response);
     return ret;
 }
@@ -72,13 +74,12 @@ out:
 int cmd_checkpoint_main(int argc, const char **argv)
 {
     int i = 0;
-    char file[PATH_MAX] = { 0 };
     struct isula_libutils_log_config lconf = { 0 };
     isula_libutils_default_log_config(argv[0], &lconf);
 
     command_t cmd;
     if (client_arguments_init(&g_cmd_checkpoint_args)) {
-        COMMAND_ERROR("client arguments init failed");
+        COMMAND_ERROR("Client arguments init failed");
         exit(ECOMMON);
     }
     g_cmd_checkpoint_args.progname = argv[0];
@@ -94,7 +95,7 @@ int cmd_checkpoint_main(int argc, const char **argv)
     }
 
     if (isula_libutils_log_enable(&lconf)) {
-        COMMAND_ERROR("log init failed");
+        COMMAND_ERROR("Log init failed");
         exit(ECOMMON);
     }
 
@@ -111,13 +112,14 @@ int cmd_checkpoint_main(int argc, const char **argv)
     if (g_cmd_checkpoint_args.file[0] != '/') {
         int sret;
         char cwd[PATH_MAX] = { 0 };
+        char file[PATH_MAX] = { 0 };
         if (!getcwd(cwd, sizeof(cwd))) {
-            CMD_SYSERROR("get cwd failed");
+            CMD_SYSERROR("Get cwd failed");
             exit(ECOMMON);
         }
         sret = snprintf(file, sizeof(file), "%s/%s", cwd, g_cmd_checkpoint_args.file);
         if (sret < 0 || (size_t)sret >= sizeof(file)) {
-            COMMAND_ERROR("filename too long");
+            COMMAND_ERROR("Filename too long");
             exit(EINVALIDARGS);
         }
         g_cmd_checkpoint_args.file = file;

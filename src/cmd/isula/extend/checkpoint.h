@@ -9,8 +9,8 @@
  * PURPOSE.
  * See the Mulan PSL v2 for more details.
  * Author: lihaocheng
- * Create: 2024-03-14
- * Description: provide container checkpoint command line definitions
+ * Create: 2024-03-06
+ * Description: provide container checkpoint definition
  ******************************************************************************/
 #ifndef CMD_ISULA_EXTEND_CHECKPOINT_H
 #define CMD_ISULA_EXTEND_CHECKPOINT_H

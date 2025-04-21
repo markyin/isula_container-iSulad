@@ -199,7 +199,7 @@ static int add_attach_terminal_fifos(const char *in, const char *out, const char
     struct isula_linked_list *node = NULL;
 
     bool invalid = (in != NULL && !fifo_exists(in)) || (out != NULL && !fifo_exists(out)) || (err != NULL &&
-                                                                                             !fifo_exists(err));
+                                                                                              !fifo_exists(err));
     if (invalid) {
         ERROR("File %s or %s or %s does not refer to a FIFO", in, out, err);
         return -1;
@@ -371,7 +371,7 @@ static int stdout_cb(int fd, uint32_t events, void *cbdata, isula_epoll_descr_t 
     (void)memset(p->buf, 0, DEFAULT_IO_COPY_BUF);
 
     r_count = isula_file_read_nointr(fd, p->buf, DEFAULT_IO_COPY_BUF);
-    if (r_count <= 0 ) {
+    if (r_count <= 0) {
         isula_epoll_remove_handler(descr, fd);
         // fd cannot be closed here, which will cause the container process to exit abnormally
         // due to terminal fd receiving the sighup signal.
@@ -417,7 +417,7 @@ static int stderr_cb(int fd, uint32_t events, void *cbdata, isula_epoll_descr_t 
     (void)memset(p->buf, 0, DEFAULT_IO_COPY_BUF);
 
     r_count = isula_file_read_nointr(fd, p->buf, DEFAULT_IO_COPY_BUF);
-    if (r_count <= 0 ) {
+    if (r_count <= 0) {
         isula_epoll_remove_handler(descr, fd);
         // fd cannot be closed here, which will cause the container process to exit abnormally
         // due to terminal fd receiving the sighup signal.
@@ -563,7 +563,7 @@ static int attach_cb(int fd, uint32_t events, void *cbdata, isula_epoll_descr_t 
     // limit the number of attach connections to MAX_ATTACH_NUM
     if (isula_linked_list_len(p->attach_fifos) >= MAX_ATTACH_NUM) {
         ERROR("The number of attach connections exceeds the limit:%d, and this connection is rejected.",
-                             MAX_ATTACH_NUM);
+              MAX_ATTACH_NUM);
         goto out;
     }
 
@@ -934,8 +934,8 @@ static void *io_epoll_loop(void *data)
 
     (void)sem_post(&p->sem_mainloop);
 
-    // th frist epoll_loop will exit in the following scenarios: 
-    // 1. Receive sync fd event 
+    // th frist epoll_loop will exit in the following scenarios:
+    // 1. Receive sync fd event
     // 2. stdin fd receive EPOLLHUP event
     // 3. stdin fd read failed
     ret = isula_epoll_loop(&descr, -1);
@@ -945,8 +945,8 @@ static void *io_epoll_loop(void *data)
         error_exit(EXIT_FAILURE);
     }
 
-    // use a timeout epoll loop to ensure complete data reception 
-    // th second epoll_loop will exit in the following scenarios: 
+    // use a timeout epoll loop to ensure complete data reception
+    // th second epoll_loop will exit in the following scenarios:
     // 1. both stdout fd and stderr fd failed to read
     // 2. no event received within 100 milliseconds
     ret = isula_epoll_loop(&descr, 100);
@@ -1131,7 +1131,7 @@ static int init_root_path(process_t *p)
         return SHIM_ERR;
     }
 
-    if (buffer->nappend(buffer, PATH_MAX, "%s/%s", state_path, p->runtime) < 0) {
+    if (buffer->nappend(buffer, PATH_MAX, "%s/%s", state_path, p->state->runtime) < 0) {
         ERROR("Failed to append state_path\n");
         isula_buffer_free(buffer);
         return SHIM_ERR;
@@ -1146,7 +1146,7 @@ static int init_root_path(process_t *p)
     return SHIM_OK;
 }
 
-process_t *new_process(char *id, char *bundle, char *runtime)
+process_t *new_process(char *id, char *bundle, char *runtime_cmd)
 {
     shim_client_process_state *p_state;
     process_t *p = NULL;
@@ -1174,7 +1174,7 @@ process_t *new_process(char *id, char *bundle, char *runtime)
 
     p->id = id;
     p->bundle = bundle;
-    p->runtime = runtime;
+    p->runtime_cmd = runtime_cmd;
     p->state = p_state;
     p->console_sock_path = NULL;
     p->exit_fd = -1;
@@ -1237,7 +1237,9 @@ int process_io_start(process_t *p, pthread_t *tid_epoll)
     if (ret != SHIM_OK) {
         return SHIM_SYS_ERR(errno);
     }
-    (void)sem_wait(&p->sem_mainloop);
+    while(sem_wait(&p->sem_mainloop) == -1 && errno == EINTR) {
+        continue;
+    }
     (void)sem_destroy(&p->sem_mainloop);
 
     return SHIM_OK;
@@ -1247,7 +1249,7 @@ static void set_common_params(process_t *p, const char *params[], int *index, co
 {
     int j;
 
-    params[(*index)++]  = p->runtime;
+    params[(*index)++]  = p->runtime_cmd;
     for (j = 0; j < p->state->runtime_args_len; j++) {
         params[(*index)++]  = p->state->runtime_args[j];
     }
@@ -1261,7 +1263,7 @@ static void set_common_params(process_t *p, const char *params[], int *index, co
 
     // In addition to kata, other commonly used oci runtimes (runc, crun, youki, gvisor)
     // need to set the --root option
-    if (strcasecmp(p->runtime, "kata-runtime") != 0) {
+    if (strcasecmp(p->state->runtime, "kata-runtime") != 0) {
         params[(*index)++] = "--root";
         params[(*index)++] = p->root_path;
     }
@@ -1287,13 +1289,26 @@ static void get_runtime_cmd(process_t *p, const char *log_path, const char *pid_
             params[i++] = p->state->cwd;
         }
     } else {
+        // the --systemd-cgroup argument is not in oci spec, but up to now,
+        // the latest version of runc, crun, youki, runsc, kata-runtime all support this argument
+        // should ensure that this is supported for oci runtime
+        if (p->state->systemd_cgroup) {
+            params[i++] = "--systemd-cgroup";
+        }
         if (p->state->checkpoint != NULL) {
             params[i++] = "restore";
         } else {
             params[i++] = "create";
         }
+
         params[i++] = "--bundle";
         params[i++] = p->bundle;
+#ifdef ENABLE_NO_PIVOT_ROOT
+        if (getenv("ISULAD_RAMDISK") != NULL || p->state->no_pivot_root) {
+            params[i++] = "--no-pivot";
+        }
+#endif
+
     }
     params[i++] = "--pid-file";
     params[i++] = pid_path;
@@ -1352,7 +1367,7 @@ static void process_kill_all(process_t *p)
     params[i++] = p->id;
     params[i++] = "SIGKILL";
 
-    (void)cmd_combined_output(p->runtime, params, output, &output_len);
+    (void)cmd_combined_output(p->runtime_cmd, params, output, &output_len);
 
     return;
 }
@@ -1380,7 +1395,7 @@ static void process_delete(process_t *p)
     params[i++] = "--force";
     params[i++] = p->id;
 
-    (void)cmd_combined_output(p->runtime, params, output, &output_len);
+    (void)cmd_combined_output(p->runtime_cmd, params, output, &output_len);
 
     return;
 }
@@ -1413,7 +1428,7 @@ static void exec_runtime_process(process_t *p, int exec_fd)
         // the standard streams of the child process are set to /dev/null to prevent incorrect information acquisition.
         if (isula_null_stdfds() != 0) {
             (void)dprintf(exec_fd, "failed to set std console to /dev/null");
-            exit(EXIT_FAILURE);           
+            exit(EXIT_FAILURE);
         }
     }
 
@@ -1449,8 +1464,8 @@ static void exec_runtime_process(process_t *p, int exec_fd)
 
     const char *params[MAX_RUNTIME_ARGS] = { 0 };
     get_runtime_cmd(p, log_path, pid_path, process_desc, params);
-    execvp(p->runtime, (char * const *)params);
-    (void)dprintf(exec_fd, "run process: %s error: %s", p->runtime, strerror(errno));
+    execvp(p->runtime_cmd, (char * const *)params);
+    (void)dprintf(exec_fd, "run process: %s error: %s", p->runtime_cmd, strerror(errno));
     _exit(EXIT_FAILURE);
 }
 
@@ -1591,7 +1606,7 @@ static int waitpid_with_timeout(int ctr_pid,  int *status, const uint64_t timeou
 static int wait_container_process_with_timeout(process_t *p, const uint64_t timeout, int *status)
 {
     // currently, kata runtime does not support setting timeout during exec
-    if (strcasecmp(p->runtime, "kata-runtime") != 0 && timeout > 0) {
+    if (strcasecmp(p->state->runtime, "kata-runtime") != 0 && timeout > 0) {
         return waitpid_with_timeout(p->ctr_pid, status, timeout);
     }
 

@@ -29,6 +29,8 @@
 #include "checkpoint_handler.h"
 #include "constants.h"
 #include "errors.h"
+#include "callback.h"
+#include "cstruct_wrapper.h"
 
 namespace CRIHelpersV1 {
 
@@ -42,9 +44,6 @@ struct commonSecurityContext {
 
 auto ContainerStatusToRuntime(Container_Status status) -> runtime::v1::ContainerState;
 
-auto CheckpointToSandbox(const std::string &id, const CRI::PodSandboxCheckpoint &checkpoint)
--> std::unique_ptr<runtime::v1::PodSandbox>;
-
 void UpdateCreateConfig(container_config *createConfig, host_config *hc,
                         const runtime::v1::ContainerConfig &config, const std::string &podSandboxID,
                         Errors &error);
@@ -55,7 +54,7 @@ void GenerateMountBindings(const google::protobuf::RepeatedPtrField<runtime::v1:
 auto GenerateEnvList(const ::google::protobuf::RepeatedPtrField<::runtime::v1::KeyValue> &envs)
 -> std::vector<std::string>;
 
-auto ValidateCheckpointKey(const std::string &key, Errors &error) -> bool;
+// auto ValidateCheckpointKey(const std::string &key, Errors &error) -> bool;
 
 auto ToIsuladContainerStatus(const runtime::v1::ContainerStateValue &state) -> std::string;
 
@@ -72,14 +71,34 @@ auto GetSecurityOpts(const commonSecurityContext &context, const char &separator
 
 void AddSecurityOptsToHostConfig(std::vector<std::string> &securityOpts, host_config *hostconfig, Errors &error);
 
-void GetContainerSandboxID(const std::string &containerID, std::string &realContainerID, std::string &sandboxID,
-                           Errors &error);
+// void GetContainerSandboxID(const std::string &containerID, std::string &realContainerID, std::string &sandboxID,
+//                            Errors &error);
 
 std::string CRISandboxerConvert(const std::string &runtime);
 
+#ifdef ENABLE_REMOTE_IMAGE
+std::string GetCRISandboxerImageType(const std::string &runtime);
+#endif
+
 void ApplySandboxSecurityContextToHostConfig(const runtime::v1::LinuxSandboxSecurityContext &context, host_config *hc,
                                              Errors &error);
+#ifdef ENABLE_CDI
+void GenerateCDIRequestedDevices(const runtime::v1::ContainerConfig &config, host_config *hostconfig, Errors &err);
+#endif /* ENABLE_CDI */
 
+auto GetContainerStatus(service_executor_t *m_cb, const std::string &containerID, Errors &error)
+-> std::unique_ptr<runtime::v1::ContainerStatus>;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int load_checkpoint_config_files(const char *restore_archive, char **restore_target, oci_runtime_spec **ociconfig,
+                                      host_config **hostconfig, container_config_v2 **configv2, char **error);
+
+#ifdef __cplusplus
+}
+#endif
 auto LoadCheckpointConfigFiles(const std::string &image, char **restore_target, oci_runtime_spec **ociconfig,
                                host_config **hostconfig, container_config_v2 **configv2, Errors &error) -> int;
 

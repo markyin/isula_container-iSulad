@@ -78,6 +78,9 @@
 #endif
 #include "checkpoint_common.h"
 #include "path.h"
+#ifdef ENABLE_NRI
+#include "nri_spec.h"
+#endif
 
 #define KATA_RUNTIME "kata-runtime"
 
@@ -277,13 +280,12 @@ static void clean_resources_on_failure(const container_t *cont, const char *engi
     return;
 }
 
-static int do_post_start_on_success(const char *id, const char *runtime, const char *pidfile, int exit_fifo_fd,
-                                    const pid_ppid_info_t *pid_info)
+static int do_post_start_on_success(container_t *cont, int exit_fifo_fd,
+                                    const char *exit_fifo, const pid_ppid_info_t *pid_info)
 {
     int ret = 0;
 
-    // exit_fifo_fd was closed in container_supervisor_add_exit_monitor
-    if (container_supervisor_add_exit_monitor(exit_fifo_fd, pid_info, id, runtime)) {
+    if (container_supervisor_add_exit_monitor(exit_fifo_fd, exit_fifo, pid_info, cont)) {
         ERROR("Failed to add exit monitor to supervisor");
         ret = -1;
     }
@@ -693,20 +695,23 @@ out:
     epoll_loop_close(&descr);
 }
 
-static int do_oci_spec_update(const char *id, oci_runtime_spec *oci_spec, host_config *hostconfig)
+static int do_oci_spec_update(const char *id, oci_runtime_spec *oci_spec, container_config *container_spec,
+                              host_config *hostconfig)
 {
-    __isula_auto_free char *cgroup_parent = NULL;
     int ret;
 
-    // If isulad daemon cgroup parent updated, we should update this config into oci spec
-    cgroup_parent = merge_container_cgroups_path(id, hostconfig);
-    if (cgroup_parent == NULL) {
+    // Renew annotations for oci spec, cgroup path only,
+    // since lxc uses the "cgroup.dir" in oci annotations to create cgroup
+    // should ensure that container spec has the same annotations as oci spec
+    ret = update_spec_annotations(oci_spec, container_spec, hostconfig);
+    if (ret < 0) {
         return -1;
     }
-    if (oci_spec->linux->cgroups_path != NULL && strcmp(oci_spec->linux->cgroups_path, cgroup_parent) != 0) {
-        free(oci_spec->linux->cgroups_path);
-        oci_spec->linux->cgroups_path = cgroup_parent;
-        cgroup_parent = NULL;
+
+    // If isulad daemon cgroup parent updated, we should update this config into oci spec
+    ret = update_oci_container_cgroups_path(id, oci_spec, hostconfig);
+    if (ret < 0) {
+        return -1;
     }
 
     // For Linux.Resources, isula update will save changes into oci spec;
@@ -720,9 +725,19 @@ static int do_oci_spec_update(const char *id, oci_runtime_spec *oci_spec, host_c
     }
 
     // If isulad daemon ulimit updated, we should update this config into oci spec.
-    if (merge_global_ulimit(oci_spec) != 0) {
+    ret = update_oci_ulimit(oci_spec, hostconfig);
+    if (ret < 0) {
         return -1;
     }
+
+#ifdef ENABLE_NRI
+    // update oci spec with nri
+    ret = update_oci_nri(oci_spec, hostconfig);
+    if (ret != 0) {
+        ERROR("Failed to update oci spec with nri");
+        return -1;
+    }
+#endif
 
     // renew_oci_config() will update process->user and share namespace after.
 
@@ -756,6 +771,24 @@ static char *get_checkpoint_path(const char *restore_archive, char **restore_tar
     dst_path = NULL;
     return checkpoint_path;
 }
+#ifdef ENABLE_NO_PIVOT_ROOT
+static bool pack_no_pivot_root(const container_t *cont)
+{
+    size_t i = 0;
+    bool ret = false;
+
+    ret = cont->hostconfig->no_pivot_root;
+    if (cont->common_config->config->annotations != NULL) {
+        for (i = 0; i < cont->common_config->config->annotations->len; i++) {
+            if (strcmp(cont->common_config->config->annotations->keys[i], "ISULAD_RAMDISK") == 0) {
+                ret = true;
+                break;
+            }
+        }
+    }
+    return ret;
+}
+#endif
 
 static int do_start_container(container_t *cont, const char *console_fifos[], bool reset_rm, pid_ppid_info_t *pid_info)
 {
@@ -776,6 +809,9 @@ static int do_start_container(container_t *cont, const char *console_fifos[], bo
     oci_runtime_spec *oci_spec = NULL;
     rt_create_params_t create_params = { 0 };
     rt_start_params_t start_params = { 0 };
+#ifdef ENABLE_SANDBOXER
+    int prepare_container_ret = -1;
+#endif
     __isula_auto_free char *restore_target = NULL;
     __isula_auto_free char *checkpoint_path = NULL;
 
@@ -834,9 +870,16 @@ static int do_start_container(container_t *cont, const char *console_fifos[], bo
     }
 
     // Update possible changes
-    nret = do_oci_spec_update(id, oci_spec, cont->hostconfig);
+    nret = do_oci_spec_update(id, oci_spec, cont->common_config->config, cont->hostconfig);
     if (nret != 0) {
         ERROR("Failed to update possible changes for oci spec");
+        ret = -1;
+        goto close_exit_fd;
+    }
+
+    nret = container_to_disk(cont);
+    if (nret != 0) {
+        ERROR("Failed to save container info to disk");
         ret = -1;
         goto close_exit_fd;
     }
@@ -895,7 +938,7 @@ static int do_start_container(container_t *cont, const char *console_fifos[], bo
     }
 #endif
 
-#ifdef ENABLE_CRI_API_V1
+#ifdef ENABLE_SANDBOXER
     if (cont->common_config->sandbox_info != NULL &&
         sandbox_prepare_container(cont->common_config,
                                   oci_spec, console_fifos, tty) != 0) {
@@ -903,6 +946,7 @@ static int do_start_container(container_t *cont, const char *console_fifos[], bo
         ret = -1;
         goto close_exit_fd;
     }
+    prepare_container_ret = 0;
 #endif
 
     create_params.bundle = bundle;
@@ -915,6 +959,9 @@ static int do_start_container(container_t *cont, const char *console_fifos[], bo
     create_params.exit_fifo = exit_fifo;
     create_params.tty = tty;
     create_params.open_stdin = open_stdin;
+#ifdef ENABLE_NO_PIVOT_ROOT
+    create_params.no_pivot_root = pack_no_pivot_root(cont);
+#endif
 #ifdef ENABLE_CRI_API_V1
     if (cont->common_config->sandbox_info != NULL) {
         create_params.task_addr = cont->common_config->sandbox_info->task_address;
@@ -961,10 +1008,10 @@ static int do_start_container(container_t *cont, const char *console_fifos[], bo
     }
 // #endif /* ENABLE_CRI_API_V1 */
     if (ret == 0) {
-        if (do_post_start_on_success(id, runtime, pidfile, exit_fifo_fd, pid_info) != 0) {
+        if (do_post_start_on_success(cont, exit_fifo_fd, exit_fifo, pid_info) != 0) {
             ERROR("Failed to do post start on runtime start success");
             ret = -1;
-            goto clean_resources;
+            goto close_exit_fd;
         }
     } else {
         // wait monitor cleanup cgroup and processes finished
@@ -974,9 +1021,16 @@ static int do_start_container(container_t *cont, const char *console_fifos[], bo
     goto out;
 
 close_exit_fd:
-    close(exit_fifo_fd);
+#ifdef ENABLE_SANDBOXER
+    if (prepare_container_ret == 0) {
+        if (cont->common_config->sandbox_info != NULL &&
+            sandbox_purge_container(cont->common_config) != 0) {
+            ERROR("Failed to remove container %s from sandbox", id);
+        }
+    }
+#endif
 
-clean_resources:
+    close(exit_fifo_fd);
     clean_resources_on_failure(cont, engine_log_path, loglevel);
 
 out:
@@ -1501,6 +1555,7 @@ out:
 
 static int send_signal_to_process(pid_t pid, unsigned long long start_time, uint32_t stop_signal, uint32_t signal)
 {
+    // for shim-v2, here is a ppid, which is always 0
     if (util_process_alive(pid, start_time) == false) {
         if (signal == stop_signal || signal == SIGKILL) {
             WARN("Process %d is not alive", pid);
@@ -1677,7 +1732,7 @@ int stop_container(container_t *cont, int timeout, bool force, bool restart)
         }
     }
 
-#ifdef ENABLE_CRI_API_V1
+#ifdef ENABLE_SANDBOXER
     if (cont->common_config->sandbox_info != NULL &&
         sandbox_purge_container(cont->common_config) != 0) {
         ERROR("Failed to remove container %s from sandbox", id);
@@ -1758,6 +1813,12 @@ void umount_share_shm(container_t *cont)
         return;
     }
     if (cont->hostconfig->ipc_mode == NULL || namespace_is_shareable(cont->hostconfig->ipc_mode)) {
+#ifdef ENABLE_CRI_API_V1
+        // For sandbox in cri v1, the shm path is created and umounted in CRI
+        if (is_sandbox_container(cont->common_config->sandbox_info)) {
+            return;
+        }
+#endif
         if (cont->common_config == NULL || cont->common_config->shm_path == NULL) {
             return;
         }
@@ -2043,6 +2104,16 @@ static defs_process *make_exec_process_spec(const container_config *container_sp
         }
 
         spec->no_new_privileges = oci_spec->process->no_new_privileges;
+
+#ifdef ENABLE_CDI
+        // extend step: merge env from oci_spec which comes from injected devices
+        ret = defs_process_add_multiple_env(spec, (const char **)oci_spec->process->env,
+                                            oci_spec->process->env_len);
+        if (ret != 0) {
+            ERROR("Failed to dup oci env for exec process spec");
+            goto err_out;
+        }
+#endif /* ENABLE_CDI */
     }
 
     // for oci runtime:
@@ -2131,7 +2202,7 @@ static int do_exec_container(const container_t *cont, const char *runtime, char 
         goto out;
     }
 
-#ifdef ENABLE_CRI_API_V1
+#ifdef ENABLE_SANDBOXER
     if (cont->common_config->sandbox_info != NULL &&
         sandbox_prepare_exec(cont->common_config, request->suffix,
                              process_spec, (const char **)console_fifos, request->tty) != 0) {
@@ -2255,7 +2326,7 @@ static void exec_container_end(container_exec_response *response, const containe
                                const char *exec_id, uint32_t cc,
                                int exit_code, int sync_fd, pthread_t thread_id)
 {
-#ifdef ENABLE_CRI_API_V1
+#ifdef ENABLE_SANDBOXER
     if (cont->common_config->sandbox_info != NULL &&
         sandbox_purge_exec(cont->common_config, exec_id) != 0) {
         ERROR("Failed to purge container for exec %s", exec_id);

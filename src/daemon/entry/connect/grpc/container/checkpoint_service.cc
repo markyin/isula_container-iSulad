@@ -62,6 +62,7 @@ void ContainerCheckpointService::ServiceRun(service_executor_t *cb, void *contai
 void ContainerCheckpointService::FillResponseTogRPC(void *containerRes, containers::CheckpointResponse *gresponse)
 {
     const container_checkpoint_response *response = static_cast<const container_checkpoint_response *>(containerRes);
+
     ResponseToGrpc(response, gresponse);
 }
 

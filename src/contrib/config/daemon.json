@@ -21,20 +21,21 @@
     "storage-opts": [
         "overlay2.override_kernel_check=true"
     ],
-    "registry-mirrors": [
+    "registry-mirrors": ["docker.io"
     ],
     "insecure-registries": [
     ],
-    "pod-sandbox-image": "",
+    "pod-sandbox-image": "registry.aliyuncs.com/google_containers/pause:3.5",
     "native.umask": "normal",
-    "network-plugin": "",
-    "cni-bin-dir": "",
-    "cni-conf-dir": "",
+    "network-plugin": "cni",
+    "cni-bin-dir": "/opt/cni/bin",
+    "cni-conf-dir": "/etc/cni/net.d",
     "image-layer-check": false,
     "use-decrypted-key": true,
     "insecure-skip-verify-enforce": false,
     "cri-runtimes": {
         "kata": "io.containerd.kata.v2"
     },
-    "enable-cri-v1": false
+    "enable-cri-v1": true,
+    "enable-pod-events": true
 }

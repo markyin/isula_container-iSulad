@@ -24,6 +24,8 @@
 #include "utils.h"
 #include "utils_verify.h"
 #include "errors.h"
+#include "isula_libutils/log.h"
+#include "isula_libutils/container_stop_request.h"
 #include "v1_naming.h"
 #include "path.h"
 #include "checkpoint_common.h"
@@ -34,33 +36,12 @@
 #include "cxxutils.h"
 #include "cstruct_wrapper.h"
 
+#ifdef ENABLE_NRI
+#include "nri_adaption.h"
+#include "nri_helpers.h"
+#endif
+
 namespace CRIV1 {
-auto ContainerManagerService::GetContainerOrSandboxRuntime(const std::string &realID, Errors &error) -> std::string
-{
-    std::string runtime;
-    if (m_cb == nullptr || m_cb->container.get_runtime == nullptr) {
-        error.SetError("Unimplemented callback");
-        return runtime;
-    }
-    container_get_runtime_response *response { nullptr };
-
-    if (m_cb->container.get_runtime(realID.c_str(), &response) != 0) {
-        if (response != nullptr && response->errmsg != nullptr) {
-            error.SetError(response->errmsg);
-        } else {
-            error.SetError("Failed to call get id callback");
-        }
-        goto cleanup;
-    }
-
-    if (response->runtime != nullptr) {
-        runtime = response->runtime;
-    }
-
-cleanup:
-    free_container_get_runtime_response(response);
-    return runtime;
-}
 
 auto ContainerManagerService::PackCreateContainerHostConfigDevices(
     const runtime::v1::ContainerConfig &containerConfig, host_config *hostconfig, Errors &error) -> int
@@ -205,6 +186,14 @@ auto ContainerManagerService::GenerateCreateContainerHostConfig(
             goto cleanup;
         }
     }
+
+#ifdef ENABLE_CDI
+    CRIHelpersV1::GenerateCDIRequestedDevices(containerConfig, hostconfig, error);
+    if (error.NotEmpty()) {
+        ERROR("Failed to generate CDI requested devices");
+        goto cleanup;
+    }
+#endif /* ENABLE_CDI */
 
     return hostconfig;
 
@@ -392,6 +381,11 @@ auto ContainerManagerService::GenerateSandboxInfo(
     }
 
     sandbox_info->sandboxer = util_strdup_s(sandbox.GetSandboxer().c_str());
+#ifdef ENABLE_REMOTE_IMAGE
+    sandbox_info->image_type = util_strdup_s(
+        CRIHelpersV1::GetCRISandboxerImageType(sandbox.GetSandboxer()).c_str()
+    );
+#endif
     sandbox_info->id = util_strdup_s(sandbox.GetId().c_str());
     sandbox_info->pid = sandbox.GetPid();
     sandbox_info->task_address = util_strdup_s(sandbox.GetTaskAddress().c_str());
@@ -664,8 +658,7 @@ ContainerManagerService::GenerateCreateContainerRequestRestore(const std::string
     }
     
     return request_wrapper->move();
-}                                                        
-
+}
 container_create_request *
 ContainerManagerService::GenerateCreateContainerRequest(sandbox::Sandbox &sandbox,
                                                         const runtime::v1::ContainerConfig &containerConfig,
@@ -682,7 +675,6 @@ ContainerManagerService::GenerateCreateContainerRequest(sandbox::Sandbox &sandbo
         error.SetError("Out of memory");
         return nullptr;
     }
-
     std::string cname = CRINamingV1::MakeContainerName(podSandboxConfig, containerConfig);
     request->id = util_strdup_s(cname.c_str());
 
@@ -711,7 +703,7 @@ ContainerManagerService::GenerateCreateContainerRequest(sandbox::Sandbox &sandbo
 
     custom_config =
         GenerateCreateContainerCustomConfig(cname, sandbox.GetId(), containerConfig, podSandboxConfig, error);
-    if (error.NotEmpty()) { 
+    if (error.NotEmpty()) {
         goto cleanup;
     }
 
@@ -775,6 +767,16 @@ std::string ContainerManagerService::CreateContainer(const std::string &podSandb
          */
         DEBUG("%s is a file. Assuming it is a checkpoint archive", containerConfig.image().image().c_str());
         request = GenerateCreateContainerRequestRestore(podSandboxID, containerConfig, podSandboxConfig, error);
+        if (error.NotEmpty()) {
+            error.SetError("Failed to generate create container request");
+            goto cleanup;
+        }
+        if (request == nullptr) {
+            ERROR("Failed to generate restore request: %s for creating container", podSandboxID.c_str());
+            error.Errorf("Failed to generate restore request: %s for creating container", podSandboxID.c_str());
+            return response_id;
+        }
+        
     } else {
         sandbox = sandbox::SandboxManager::GetInstance()->GetSandbox(podSandboxID);
         if (sandbox == nullptr) {
@@ -783,13 +785,34 @@ std::string ContainerManagerService::CreateContainer(const std::string &podSandb
             return response_id;
         }
 
+        // verify whether the sandbox is ready
+        if (!sandbox->IsReady()) {
+            error.Errorf("Failed to generate sandbox_info because the sandbox %s is not ready", sandbox->GetId().c_str());
+            return response_id;
+        }
+
+#ifdef ENABLE_NRI
+        Errors nriErr;
+        nri_container_adjustment *adjust = NULL;
+        if (!NRIAdaptation::GetInstance()->CreateContainer(sandbox, response_id, containerConfig, &adjust, nriErr)) {
+            ERROR("Failed to get NRI adjustment for container: %s", nriErr.GetCMessage());
+            NRIAdaptation::GetInstance()->UndoCreateContainer(sandbox, response_id, nriErr);
+            return response_id;
+        }
+#endif
+
         request = GenerateCreateContainerRequest(*sandbox, containerConfig, podSandboxConfig, error);
+        if (error.NotEmpty()) {
+            error.SetError("Failed to generate create container request");
+            goto cleanup;
+        }
+
     }
     request_wrapper = makeUniquePtrCStructWrapper<container_create_request>(request, free_container_create_request);
-    if (error.NotEmpty()) {
-        error.SetError("Failed to generate create container request");
-        goto cleanup;
-    }
+
+#ifdef ENABLE_NRI
+    request->adjust = adjust;
+#endif
 
     ret = m_cb->container.create(request, &response);
     response_wrapper = makeUniquePtrCStructWrapper<container_create_response>(response, free_container_create_response);
@@ -804,6 +827,12 @@ std::string ContainerManagerService::CreateContainer(const std::string &podSandb
 
     response_id = response->id;
 
+#ifdef ENABLE_NRI
+    if (!NRIAdaptation::GetInstance()->PostCreateContainer(response_id, nriErr)) {
+        ERROR("NRI post-create notification failed: %s", nriErr.GetCMessage());
+    }
+#endif
+
 cleanup:
     if (checkpointImageFlag) {
         clean_checkpoint_files(request->restore_target);
@@ -813,6 +842,9 @@ cleanup:
 
 void ContainerManagerService::StartContainer(const std::string &containerID, Errors &error)
 {
+#ifdef ENABLE_NRI
+    Errors nriErr;
+#endif
     if (containerID.empty()) {
         error.SetError("Invalid empty container id.");
         return;
@@ -846,6 +878,14 @@ void ContainerManagerService::StartContainer(const std::string &containerID, Err
         goto cleanup;
     }
 
+#ifdef ENABLE_NRI
+    if (!NRIAdaptation::GetInstance()->StartContainer(containerID, nriErr)) {
+        ERROR("NRI container start failed: %s", nriErr.GetCMessage());
+        NRIAdaptation::GetInstance()->StopContainer(containerID, nriErr);
+        goto cleanup;
+    }
+#endif
+
     if (ret != 0) {
         if (response != nullptr && response->errmsg != nullptr) {
             error.SetError(response->errmsg);
@@ -854,6 +894,11 @@ void ContainerManagerService::StartContainer(const std::string &containerID, Err
         }
         goto cleanup;
     }
+#ifdef ENABLE_NRI
+    if (!NRIAdaptation::GetInstance()->PostStartContainer(containerID, nriErr)) {
+        ERROR("NRI PostStartContainer notification failed: %s", nriErr.GetCMessage());
+    }
+#endif
 cleanup:
     free_container_start_request(request);
     free_container_start_response(response);
@@ -861,11 +906,25 @@ cleanup:
 
 void ContainerManagerService::StopContainer(const std::string &containerID, int64_t timeout, Errors &error)
 {
+#ifdef ENABLE_NRI
+    Errors nriErr;
+#endif
     CRIHelpers::StopContainer(m_cb, containerID, timeout, error);
+#ifdef ENABLE_NRI
+    if (!NRIAdaptation::GetInstance()->StopContainer(containerID, nriErr)) {
+        ERROR("NRI StopContainer notification failed: %s", nriErr.GetCMessage());
+    }
+#endif
 }
 
 void ContainerManagerService::RemoveContainer(const std::string &containerID, Errors &error)
 {
+#ifdef ENABLE_NRI
+    Errors nriErr;
+    if (!NRIAdaptation::GetInstance()->RemoveContainer(containerID, nriErr)) {
+        ERROR("NRI RemoveContainer notification failed: %s", nriErr.GetCMessage());
+    }
+#endif
     CRIHelpers::RemoveContainer(m_cb, containerID, error);
     if (error.NotEmpty()) {
         WARN("Failed to remove container %s", containerID.c_str());
@@ -973,7 +1032,7 @@ void ContainerManagerService::ListContainersToGRPC(container_list_response *resp
             CRIHelpersV1::ContainerStatusToRuntime(Container_Status(response->containers[i]->status));
         container->set_state(state);
 
-        containers.push_back(move(container));
+        containers.push_back(std::move(container));
     }
 }
 
@@ -1181,6 +1240,17 @@ void ContainerManagerService::ContainerStatsToGRPC(
         if (response->container_stats[i]->major_page_faults != 0u) {
             container->mutable_memory()->mutable_major_page_faults()->set_value(response->container_stats[i]->major_page_faults);
         }
+
+        // Swap
+        container->mutable_swap()->set_timestamp(timestamp);
+        if (response->container_stats[i]->swap_used != 0u) {
+            container->mutable_swap()->mutable_swap_usage_bytes()->set_value(response->container_stats[i]->swap_used);
+        }
+        if (response->container_stats[i]->swap_limit >= response->container_stats[i]->swap_used) {
+            container->mutable_swap()->mutable_swap_available_bytes()->set_value(response->container_stats[i]->swap_limit
+                                                                                 - response->container_stats[i]->swap_used);
+        }
+
         containerstats.push_back(std::move(container));
     }
 }
@@ -1287,205 +1357,10 @@ cleanup:
     return contStats;
 }
 
-void ContainerManagerService::PackContainerImageToStatus(
-    container_inspect *inspect, std::unique_ptr<runtime::v1::ContainerStatus> &contStatus, Errors &error)
+std::unique_ptr<runtime::v1::ContainerStatus> ContainerManagerService::ContainerStatus(const std::string &containerID,
+                                                                                       Errors &error)
 {
-    if (inspect->config == nullptr) {
-        return;
-    }
-
-    if (inspect->config->image != nullptr) {
-        contStatus->mutable_image()->set_image(inspect->config->image);
-    }
-
-    contStatus->set_image_ref(CRIHelpers::ToPullableImageID(inspect->config->image, inspect->config->image_ref));
-    return;
-}
-
-void ContainerManagerService::UpdateBaseStatusFromInspect(
-    container_inspect *inspect, int64_t &createdAt, int64_t &startedAt, int64_t &finishedAt,
-    std::unique_ptr<runtime::v1::ContainerStatus> &contStatus)
-{
-    runtime::v1::ContainerState state { runtime::v1::CONTAINER_UNKNOWN };
-    std::string reason;
-    std::string message;
-    int32_t exitCode { 0 };
-
-    if (inspect->state == nullptr) {
-        goto pack_status;
-    }
-
-    if (inspect->state->running) {
-        // Container is running
-        state = runtime::v1::CONTAINER_RUNNING;
-    } else {
-        // Container is not running.
-        if (finishedAt != 0) { // Case 1
-            state = runtime::v1::CONTAINER_EXITED;
-            if (inspect->state->exit_code == 0) {
-                reason = "Completed";
-            } else {
-                reason = "Error";
-            }
-        } else if (inspect->state->exit_code != 0) { // Case 2
-            state = runtime::v1::CONTAINER_EXITED;
-            finishedAt = createdAt;
-            startedAt = createdAt;
-            reason = "ContainerCannotRun";
-        } else { // Case 3
-            state = runtime::v1::CONTAINER_CREATED;
-        }
-        if (inspect->state->error != nullptr) {
-            message = inspect->state->error;
-        }
-        exitCode = (int32_t)inspect->state->exit_code;
-    }
-
-pack_status:
-    contStatus->set_exit_code(exitCode);
-    contStatus->set_state(state);
-    contStatus->set_created_at(createdAt);
-    contStatus->set_started_at(startedAt);
-    contStatus->set_finished_at(finishedAt);
-    contStatus->set_reason(reason);
-    contStatus->set_message(message);
-}
-
-void ContainerManagerService::PackLabelsToStatus(container_inspect *inspect,
-                                                 std::unique_ptr<runtime::v1::ContainerStatus> &contStatus)
-{
-    if (inspect->config == nullptr || inspect->config->labels == nullptr) {
-        return;
-    }
-    CRIHelpers::ExtractLabels(inspect->config->labels, *contStatus->mutable_labels());
-    CRIHelpers::ExtractAnnotations(inspect->config->annotations, *contStatus->mutable_annotations());
-    for (size_t i = 0; i < inspect->config->labels->len; i++) {
-        if (strcmp(inspect->config->labels->keys[i], CRIHelpers::Constants::CONTAINER_LOGPATH_LABEL_KEY.c_str()) == 0) {
-            contStatus->set_log_path(inspect->config->labels->values[i]);
-            break;
-        }
-    }
-}
-
-void ContainerManagerService::ConvertMountsToStatus(container_inspect *inspect,
-                                                    std::unique_ptr<runtime::v1::ContainerStatus> &contStatus)
-{
-    for (size_t i = 0; i < inspect->mounts_len; i++) {
-        runtime::v1::Mount *mount = contStatus->add_mounts();
-        mount->set_host_path(inspect->mounts[i]->source);
-        mount->set_container_path(inspect->mounts[i]->destination);
-        mount->set_readonly(!inspect->mounts[i]->rw);
-        if (inspect->mounts[i]->propagation == nullptr || strcmp(inspect->mounts[i]->propagation, "rprivate") == 0) {
-            mount->set_propagation(runtime::v1::PROPAGATION_PRIVATE);
-        } else if (strcmp(inspect->mounts[i]->propagation, "rslave") == 0) {
-            mount->set_propagation(runtime::v1::PROPAGATION_HOST_TO_CONTAINER);
-        } else if (strcmp(inspect->mounts[i]->propagation, "rshared") == 0) {
-            mount->set_propagation(runtime::v1::PROPAGATION_BIDIRECTIONAL);
-        }
-        // Note: Can't set SeLinuxRelabel
-    }
-}
-
-void ContainerManagerService::ConvertResourcesToStatus(container_inspect *inspect,
-                                                       std::unique_ptr<runtime::v1::ContainerStatus> &contStatus)
-{
-    if (inspect->resources == nullptr) {
-        return;
-    }
-    runtime::v1::LinuxContainerResources *resources = contStatus->mutable_resources()->mutable_linux();
-    if (inspect->resources->cpu_shares != 0) {
-        resources->set_cpu_shares(inspect->resources->cpu_shares);
-    }
-    if (inspect->resources->cpu_period != 0) {
-        resources->set_cpu_period(inspect->resources->cpu_period);
-    }
-    if (inspect->resources->cpu_quota != 0) {
-        resources->set_cpu_quota(inspect->resources->cpu_quota);
-    }
-    if (inspect->resources->memory != 0) {
-        resources->set_memory_limit_in_bytes(inspect->resources->memory);
-    }
-    if (inspect->resources->memory_swap != 0) {
-        resources->set_memory_swap_limit_in_bytes(inspect->resources->memory_swap);
-    }
-    for (size_t i = 0; i < inspect->resources->hugetlbs_len; i++) {
-        runtime::v1::HugepageLimit *hugepage = resources->add_hugepage_limits();
-        hugepage->set_page_size(inspect->resources->hugetlbs[i]->page_size);
-        hugepage->set_limit(inspect->resources->hugetlbs[i]->limit);
-    }
-    if (inspect->resources->unified != nullptr) {
-        for (size_t i = 0; i < inspect->resources->unified->len; i++) {
-            auto &resUnified = *(resources->mutable_unified());
-            resUnified[inspect->resources->unified->keys[i]] = inspect->resources->unified->values[i];
-        }
-    }
-}
-
-void ContainerManagerService::ContainerStatusToGRPC(container_inspect *inspect,
-                                                    std::unique_ptr<runtime::v1::ContainerStatus> &contStatus,
-                                                    Errors &error)
-{
-    if (inspect->id != nullptr) {
-        contStatus->set_id(inspect->id);
-    }
-
-    int64_t createdAt {};
-    int64_t startedAt {};
-    int64_t finishedAt {};
-    CRIHelpers::GetContainerTimeStamps(inspect, &createdAt, &startedAt, &finishedAt, error);
-    if (error.NotEmpty()) {
-        return;
-    }
-    contStatus->set_created_at(createdAt);
-    contStatus->set_started_at(startedAt);
-    contStatus->set_finished_at(finishedAt);
-
-    PackContainerImageToStatus(inspect, contStatus, error);
-    UpdateBaseStatusFromInspect(inspect, createdAt, startedAt, finishedAt, contStatus);
-    PackLabelsToStatus(inspect, contStatus);
-    CRINamingV1::ParseContainerName(contStatus->annotations(), contStatus->mutable_metadata(), error);
-    if (error.NotEmpty()) {
-        return;
-    }
-    ConvertMountsToStatus(inspect, contStatus);
-    ConvertResourcesToStatus(inspect, contStatus);
-}
-
-std::unique_ptr<runtime::v1::ContainerStatus>
-ContainerManagerService::ContainerStatus(const std::string &containerID, Errors &error)
-{
-    if (containerID.empty()) {
-        error.SetError("Empty container id");
-        return nullptr;
-    }
-
-    std::string realContainerID = CRIHelpers::GetRealContainerOrSandboxID(m_cb, containerID, false, error);
-    if (error.NotEmpty()) {
-        ERROR("Failed to find container id %s: %s", containerID.c_str(), error.GetCMessage());
-        error.Errorf("Failed to find container id %s: %s", containerID.c_str(), error.GetCMessage());
-        return nullptr;
-    }
-
-    container_inspect *inspect = CRIHelpers::InspectContainer(realContainerID, error, false);
-    if (error.NotEmpty()) {
-        return nullptr;
-    }
-    if (inspect == nullptr) {
-        error.SetError("Get null inspect");
-        return nullptr;
-    }
-    using ContainerStatusPtr = std::unique_ptr<runtime::v1::ContainerStatus>;
-    ContainerStatusPtr contStatus(new (std::nothrow) runtime::v1::ContainerStatus);
-    if (contStatus == nullptr) {
-        error.SetError("Out of memory");
-        free_container_inspect(inspect);
-        return nullptr;
-    }
-
-    ContainerStatusToGRPC(inspect, contStatus, error);
-
-    free_container_inspect(inspect);
-    return contStatus;
+    return CRIHelpersV1::GetContainerStatus(m_cb, containerID, error);
 }
 
 void ContainerManagerService::CheckpointContainer(const std::string &containerID,
@@ -1518,20 +1393,35 @@ void ContainerManagerService::CheckpointContainer(const std::string &containerID
         return;
     }
     request = checkpoint_request_wrapper->get();
+    if (request == nullptr) {
+        error.SetError("Failed to allocate memory for checkpoint request");
+        return;
+    }
+
     request->id = util_strdup_s(containerID.c_str());
+    if (request->id == nullptr || strlen(request->id) == 0) {
+        error.SetError("Failed to allocate or empty container ID.");
+        return;
+    }
     request->target_file = util_strdup_s(targetFile.c_str());
+    if (request->target_file == nullptr || strlen(request->target_file) == 0) {
+        error.SetError("Failed to allocate or empty target file.");
+        return;
+    }
     request->keep_running = true;
 
-    if (m_cb->container.checkpoint(request, &response) != 0) {
-        if (response != nullptr && response->errmsg != nullptr) {
+    if (m_cb->container.checkpoint(request, &response) != 0 || response == nullptr) {
+        if (response == nullptr) {
+            error.SetError("Checkpoint response is null, unknown failure.");
+        } else if (response->errmsg != nullptr) {
             error.SetError(response->errmsg);
         } else {
-            error.SetError("Failed to call checkpoint container callback");
+            error.SetError("Failed to call checkpoint container callback with unknown error.");
         }
     }
 
     free_container_checkpoint_response(response);
-}                             
+}
 
 void ContainerManagerService::UpdateContainerResources(const std::string &containerID,
                                                        const runtime::v1::LinuxContainerResources &resources,
@@ -1560,6 +1450,18 @@ void ContainerManagerService::UpdateContainerResources(const std::string &contai
     struct parser_context ctx {
         OPT_GEN_SIMPLIFY, 0
     };
+
+    runtime::v1::LinuxContainerResources updateRes = resources;
+#ifdef ENABLE_NRI
+    Errors nriErr;
+    runtime::v1::LinuxContainerResources adjust;
+    if (!NRIAdaptation::GetInstance()->UpdateContainer(containerID, resources, adjust, nriErr)) {
+        ERROR("NRI UpdateContainer notification failed: %s", nriErr.GetCMessage());
+        goto cleanup;
+    }
+    updateRes = adjust;
+#endif
+
     request = (container_update_request *)util_common_calloc_s(sizeof(container_update_request));
     if (request == nullptr) {
         error.SetError("Out of memory");
@@ -1573,17 +1475,17 @@ void ContainerManagerService::UpdateContainerResources(const std::string &contai
         goto cleanup;
     }
 
-    hostconfig->cpu_period = resources.cpu_period();
-    hostconfig->cpu_quota = resources.cpu_quota();
-    hostconfig->cpu_shares = resources.cpu_shares();
+    hostconfig->cpu_period = updateRes.cpu_period();
+    hostconfig->cpu_quota = updateRes.cpu_quota();
+    hostconfig->cpu_shares = updateRes.cpu_shares();
 
-    if (!resources.unified().empty()) {
+    if (!updateRes.unified().empty()) {
         hostconfig->unified = (json_map_string_string *)util_common_calloc_s(sizeof(json_map_string_string));
         if (hostconfig->unified == nullptr) {
             error.SetError("Out of memory");
             goto cleanup;
         }
-        for (auto &iter : resources.unified()) {
+        for (auto &iter : updateRes.unified()) {
             if (append_json_map_string_string(hostconfig->unified, iter.first.c_str(), iter.second.c_str()) != 0) {
                 error.SetError("Failed to append string");
                 goto cleanup;
@@ -1591,30 +1493,30 @@ void ContainerManagerService::UpdateContainerResources(const std::string &contai
         }
     }
 
-    hostconfig->memory = resources.memory_limit_in_bytes();
-    hostconfig->memory_swap = resources.memory_swap_limit_in_bytes();
-    if (!resources.cpuset_cpus().empty()) {
-        hostconfig->cpuset_cpus = util_strdup_s(resources.cpuset_cpus().c_str());
+    hostconfig->memory = updateRes.memory_limit_in_bytes();
+    hostconfig->memory_swap = updateRes.memory_swap_limit_in_bytes();
+    if (!updateRes.cpuset_cpus().empty()) {
+        hostconfig->cpuset_cpus = util_strdup_s(updateRes.cpuset_cpus().c_str());
     }
-    if (!resources.cpuset_mems().empty()) {
-        hostconfig->cpuset_mems = util_strdup_s(resources.cpuset_mems().c_str());
+    if (!updateRes.cpuset_mems().empty()) {
+        hostconfig->cpuset_mems = util_strdup_s(updateRes.cpuset_mems().c_str());
     }
-    if (resources.hugepage_limits_size() != 0) {
+    if (updateRes.hugepage_limits_size() != 0) {
         hostconfig->hugetlbs = (host_config_hugetlbs_element **)util_smart_calloc_s(
-                                   sizeof(host_config_hugetlbs_element *), resources.hugepage_limits_size());
+                                   sizeof(host_config_hugetlbs_element *), updateRes.hugepage_limits_size());
         if (hostconfig->hugetlbs == nullptr) {
             error.SetError("Out of memory");
             goto cleanup;
         }
-        for (int i = 0; i < resources.hugepage_limits_size(); i++) {
+        for (int i = 0; i < updateRes.hugepage_limits_size(); i++) {
             hostconfig->hugetlbs[i] =
                 (host_config_hugetlbs_element *)util_common_calloc_s(sizeof(host_config_hugetlbs_element));
             if (hostconfig->hugetlbs[i] == nullptr) {
                 error.SetError("Out of memory");
                 goto cleanup;
             }
-            hostconfig->hugetlbs[i]->page_size = util_strdup_s(resources.hugepage_limits(i).page_size().c_str());
-            hostconfig->hugetlbs[i]->limit = resources.hugepage_limits(i).limit();
+            hostconfig->hugetlbs[i]->page_size = util_strdup_s(updateRes.hugepage_limits(i).page_size().c_str());
+            hostconfig->hugetlbs[i]->limit = updateRes.hugepage_limits(i).limit();
             hostconfig->hugetlbs_len++;
         }
     }
@@ -1633,6 +1535,12 @@ void ContainerManagerService::UpdateContainerResources(const std::string &contai
             error.SetError("Failed to call update container callback");
         }
     }
+#ifdef ENABLE_NRI
+    if (!NRIAdaptation::GetInstance()->PostUpdateContainer(containerID, nriErr)) {
+        ERROR("NRI PostUpdateContainer notification failed: %s", nriErr.GetCMessage());
+        goto cleanup;
+    }
+#endif
 cleanup:
     free_container_update_request(request);
     free_container_update_response(response);

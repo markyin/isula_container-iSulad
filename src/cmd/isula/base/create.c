@@ -292,6 +292,12 @@ static int append_env_variables_to_conf(const char *env_file, isula_container_co
     int ret = 0;
     size_t file_size;
 
+    if (util_dir_exists(env_file)) {
+        COMMAND_ERROR("Env file is a directory: %s", env_file);
+        ret = -1;
+        goto out;   
+    }
+
     if (!util_file_exists(env_file)) {
         COMMAND_ERROR("env file not exists: %s", env_file);
         ret = -1;
@@ -426,6 +432,12 @@ static int append_labels_to_conf(const char *label_file, isula_container_config_
 {
     int ret = 0;
     size_t file_size;
+
+    if (util_dir_exists(label_file)) {
+        COMMAND_ERROR("Label file is a directory: %s", label_file);
+        ret = -1;
+        goto out;   
+    }
 
     if (!util_file_exists(label_file)) {
         COMMAND_ERROR("label file not exists: %s", label_file);
@@ -936,7 +948,8 @@ inline static int request_pack_host_device_cgroup_rules(const struct client_argu
 
 inline static int request_pack_host_blockio(const struct client_arguments *args, isula_host_config_t *hostconfig)
 {
-    return (request_pack_host_weight_devices(args, hostconfig) != 0 || request_pack_host_device_read_bps(args, hostconfig) != 0 ||
+    return (request_pack_host_weight_devices(args, hostconfig) != 0 ||
+            request_pack_host_device_read_bps(args, hostconfig) != 0 ||
             request_pack_host_device_write_bps(args, hostconfig) != 0 ||
             request_pack_host_device_read_iops(args, hostconfig) != 0 ||
             request_pack_host_device_write_iops(args, hostconfig) != 0);
@@ -1281,6 +1294,10 @@ static isula_host_config_t *request_pack_host_config(const struct client_argumen
     }
 
     hostconfig->publish_all = args->custom_conf.publish_all;
+#endif
+
+#ifdef ENABLE_NO_PIVOT_ROOT
+    hostconfig->no_pivot_root = args->custom_conf.no_pivot_root;
 #endif
 
     return hostconfig;
@@ -1741,6 +1758,9 @@ int cmd_create_main(int argc, const char **argv)
         COMMON_OPTIONS(g_cmd_create_args)
 #ifdef ENABLE_NATIVE_NETWORK
         CREATE_NETWORK_OPTIONS(g_cmd_create_args)
+#endif
+#ifdef ENABLE_NO_PIVOT_ROOT
+        NO_PIVOT_ROOT_OPTIONS(g_cmd_create_args)
 #endif
     };
 
@@ -2360,6 +2380,13 @@ static int create_check_env_target_file(const struct client_arguments *args)
         ret = -1;
         goto out;
     }
+
+    if (util_dir_exists(env_path)) {
+        COMMAND_ERROR("Env target file is a directory: %s", env_path);
+        ret = -1;
+        goto out;   
+    }
+
     if (!util_file_exists(env_path)) {
         goto out;
     }

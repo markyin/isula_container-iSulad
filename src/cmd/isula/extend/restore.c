@@ -10,7 +10,7 @@
  * See the Mulan PSL v2 for more details.
  * Author: lihaocheng
  * Start: 2024-03-14
- * Description: provide container restore command line functions
+ * Description: provide container restore functions
  ******************************************************************************/
 #include "restore.h"
 
@@ -100,7 +100,7 @@ int cmd_restore_main(int argc, const char **argv)
 
     command_t cmd;
     if (client_arguments_init(&g_cmd_restore_args)) {
-        COMMAND_ERROR("client arguments init failed");
+        COMMAND_ERROR("Client arguments init failed");
         exit(ECOMMON);
     }
 
@@ -116,7 +116,7 @@ int cmd_restore_main(int argc, const char **argv)
     }
 
     if (isula_libutils_log_enable(&lconf)) {
-        COMMAND_ERROR("log init failed");
+        COMMAND_ERROR("Log init failed");
         exit(ECOMMON);
     }
 

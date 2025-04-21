@@ -22,7 +22,6 @@
 #include "command_parser.h"
 #include "namespace.h"
 #include "isula_container_spec.h"
-#include "isula_container_spec.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,6 +38,17 @@ extern "C" {
       NULL },
 #else
 #define USERNS_OPT(cmdargs)
+#endif
+
+#ifdef ENABLE_NO_PIVOT_ROOT
+#define NO_PIVOT_ROOT_OPTIONS(cmdargs)          \
+    { CMD_OPT_TYPE_BOOL,                        \
+        false,                                  \
+        "no-pivot",                        \
+        0,                                      \
+        &(cmdargs).custom_conf.no_pivot_root,   \
+        "disable use of pivot-root (oci runtime only)", \
+        NULL },
 #endif
 
 #define CREATE_OPTIONS(cmdargs)                                                                                                                                   \
@@ -583,6 +593,7 @@ int cmd_create_main(int argc, const char **argv);
 
 int generate_container_config(const isula_container_config_t *custom_conf, char **container_config_str);
 
+#include "isula_container_spec.h"
 isula_container_config_t *call_request_pack_custom_conf(const struct client_arguments *args);
 
 #ifdef __cplusplus

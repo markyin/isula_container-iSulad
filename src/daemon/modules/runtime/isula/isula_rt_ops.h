@@ -50,6 +50,9 @@ int rt_isula_rebuild_config(const char *name, const char *runtime, const rt_rebu
 int rt_isula_checkpoint(const char *id, const char *runtime, const rt_checkpoint_params_t *params);
 int rt_isula_restore(const char *id, const char *runtime, const rt_create_params_t *params, pid_ppid_info_t *pid_info);
 
+int rt_isula_read_pid_ppid_info(const char *name, const char *runtime, const rt_read_pid_ppid_info_params_t *params,
+                                pid_ppid_info_t *pid_info);
+int rt_isula_detect_process(const char *name, const char *runtime, const rt_detect_process_params_t *params);
 #ifdef __cplusplus
 }
 #endif

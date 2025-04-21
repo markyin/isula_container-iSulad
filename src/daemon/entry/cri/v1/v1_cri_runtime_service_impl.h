@@ -26,7 +26,8 @@ namespace CRIV1 {
 class CRIRuntimeServiceImpl : public CRIRuntimeService {
 public:
     CRIRuntimeServiceImpl(const std::string &podSandboxImage, service_executor_t *cb,
-                          std::shared_ptr<Network::PluginManager> pluginManager);
+                          std::shared_ptr<Network::PluginManager> pluginManager,
+                          bool enablePodEvents);
     CRIRuntimeServiceImpl(const CRIRuntimeServiceImpl &) = delete;
     auto operator=(const CRIRuntimeServiceImpl &) -> CRIRuntimeServiceImpl & = delete;
     virtual ~CRIRuntimeServiceImpl() = default;
@@ -72,8 +73,8 @@ public:
 
     void RemovePodSandbox(const std::string &podSandboxID, Errors &error) override;
 
-    auto PodSandboxStatus(const std::string &podSandboxID, Errors &error)
-    -> std::unique_ptr<runtime::v1::PodSandboxStatus> override;
+    void PodSandboxStatus(const std::string &podSandboxID, runtime::v1::PodSandboxStatusResponse *reply,
+                          Errors &error) override;
 
     void ListPodSandbox(const runtime::v1::PodSandboxFilter &filter,
                         std::vector<std::unique_ptr<runtime::v1::PodSandbox>> &pods, Errors &error) override;
@@ -94,6 +95,8 @@ public:
     void UpdateRuntimeConfig(const runtime::v1::RuntimeConfig &config, Errors &error) override;
 
     auto Status(Errors &error) -> std::unique_ptr<runtime::v1::RuntimeStatus> override;
+
+    void RuntimeConfig(runtime::v1::RuntimeConfigResponse *reply, Errors &error) override;
 
 protected:
     std::unique_ptr<RuntimeVersionerService> m_runtimeVersioner;

@@ -66,6 +66,9 @@ struct runtime_container_resources_stats_info {
     uint64_t cache;
     uint64_t cache_total;
     uint64_t inactive_file_total;
+    /* Swap usage*/
+    uint64_t swap_used;
+    uint64_t swap_limit;
 };
 
 typedef struct _rt_create_params_t {
@@ -84,6 +87,9 @@ typedef struct _rt_create_params_t {
     struct { /* for restore */
         const char *checkpoint_path;
     };
+#ifdef ENABLE_NO_PIVOT_ROOT
+    bool no_pivot_root;
+#endif
 } rt_create_params_t;
 
 typedef struct _rt_start_params_t {
@@ -212,6 +218,15 @@ typedef struct _rt_checkpoint_params_t {
     bool leave_running;
 } rt_checkpoint_params_t;
 
+typedef struct _rt_runtime_read_pid_ppid_info_params_t {
+    int pid;
+} rt_read_pid_ppid_info_params_t;
+
+typedef struct _rt_runtime_detect_process_params_t {
+    int pid;
+    uint64_t start_time;
+} rt_detect_process_params_t;
+
 struct rt_ops {
     /* detect whether runtime is of this runtime type */
     bool (*detect)(const char *runtime);
@@ -249,6 +264,10 @@ struct rt_ops {
     int (*rt_resize)(const char *name, const char *runtime, const rt_resize_params_t *params);
     int (*rt_exec_resize)(const char *name, const char *runtime, const rt_exec_resize_params_t *params);
     int (*rt_rebuild_config)(const char *name, const char *runtime, const rt_rebuild_config_params_t *params);
+
+    int (*rt_read_pid_ppid_info)(const char *name, const char *runtime, const rt_read_pid_ppid_info_params_t *params,
+                                 pid_ppid_info_t *pid_info);
+    int (*rt_detect_process)(const char *name, const char *runtime, const rt_detect_process_params_t *params);
     int (*rt_checkpoint)(const char *name, const char *runtime, const rt_checkpoint_params_t *params);
     int (*rt_restore)(const char *name, const char *runtime, const rt_create_params_t *params, pid_ppid_info_t *pid_info);
 };
@@ -269,7 +288,6 @@ int runtime_resume(const char *name, const char *runtime, const rt_resume_params
 int runtime_attach(const char *name, const char *runtime, const rt_attach_params_t *params);
 
 int runtime_update(const char *name, const char *runtime, const rt_update_params_t *params);
-
 int runtime_checkpoint(const char *name, const char *runtime, const rt_checkpoint_params_t *params);
 int runtime_restore(const char *name, const char *runtime, const rt_create_params_t *params, pid_ppid_info_t *pid_info);
 
@@ -278,6 +296,10 @@ int runtime_rebuild_config(const char *name, const char *runtime, const rt_rebui
 void free_rt_listpids_out_t(rt_listpids_out_t *out);
 int runtime_resize(const char *name, const char *runtime, const rt_resize_params_t *params);
 int runtime_exec_resize(const char *name, const char *runtime, const rt_exec_resize_params_t *params);
+
+int runtime_read_pid_ppid_info(const char *name, const char *runtime, const rt_read_pid_ppid_info_params_t *params,
+                               pid_ppid_info_t *pid_info);
+int runtime_detect_process(const char *name, const char *runtime, const rt_detect_process_params_t *params);
 bool is_default_runtime(const char *name);
 
 int runtime_init(void);

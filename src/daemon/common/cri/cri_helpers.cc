@@ -47,6 +47,8 @@ const std::string Constants::DOCKER_IMAGEID_PREFIX { "docker://" };
 const std::string Constants::DOCKER_PULLABLE_IMAGEID_PREFIX { "docker-pullable://" };
 const std::string Constants::RUNTIME_READY { "RuntimeReady" };
 const std::string Constants::NETWORK_READY { "NetworkReady" };
+// Kata 2.x need create network namespace and setup network befoce run podsandbox
+const std::string Constants::NETWORK_SETUP_ANNOTATION_KEY { "cri.sandbox.network.setup.v2" };
 const std::string Constants::POD_CHECKPOINT_KEY { "cri.sandbox.isulad.checkpoint" };
 const std::string Constants::CONTAINER_TYPE_ANNOTATION_KEY { "io.kubernetes.cri.container-type" };
 const std::string Constants::CONTAINER_NAME_ANNOTATION_KEY { "io.kubernetes.cri.container-name" };
@@ -523,8 +525,8 @@ void RemoveContainerLogSymlink(const std::string &containerID, Errors &error)
     if (!path.empty()) {
         // Only remove the symlink when container log path is specified.
         if (util_path_remove(path.c_str()) != 0 && errno != ENOENT) {
-            SYSERROR("Failed to remove container %s log symlink %s.", containerID.c_str(), path);
-            error.Errorf("Failed to remove container %s log symlink %s.", containerID.c_str(), path);
+            SYSERROR("Failed to remove container %s log symlink %s.", containerID.c_str(), path.c_str());
+            error.Errorf("Failed to remove container %s log symlink %s.", containerID.c_str(), path.c_str());
         }
     }
 }
@@ -550,9 +552,9 @@ void CreateContainerLogSymlink(const std::string &containerID, Errors &error)
         WARN("Deleted previously existing symlink file: %s", path.c_str());
     }
     if (symlink(realPath.c_str(), path.c_str()) != 0) {
-        SYSERROR("failed to create symbolic link %s to the container log file %s for container %s", path.c_str(), realPath.c_str(),
-                 containerID.c_str());
-        error.Errorf("failed to create symbolic link %s to the container log file %s for container %s: %s", path.c_str(),
+        SYSERROR("failed to create symbolic link %s to the container log file %s for container %s", path.c_str(),
+                 realPath.c_str(), containerID.c_str());
+        error.Errorf("failed to create symbolic link %s to the container log file %s for container %s", path.c_str(),
                      realPath.c_str(), containerID.c_str());
     }
 }
@@ -1138,6 +1140,16 @@ auto GetPodSELinuxLabelOpts(const std::string &selinuxLabel, Errors &error)
     }
 
     return fmtiSuladOpts(selinuxOpts, securityOptSep);
+}
+
+bool SetupNetworkFirst(const std::map<std::string, std::string> &annotations)
+{
+    auto iter = annotations.find(CRIHelpers::Constants::NETWORK_SETUP_ANNOTATION_KEY);
+    if (iter == annotations.end()) {
+        return false;
+    }
+
+    return iter->second == std::string("true");
 }
 
 } // namespace CRIHelpers

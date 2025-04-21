@@ -99,7 +99,12 @@ int malloc_trim(size_t pad);
 #define MAX_IMAGE_REF_LEN 384
 #define MAX_CONTAINER_NAME_LEN 1024
 #define MAX_RUNTIME_NAME_LEN 32
-#define MAX_NETWORK_NAME_LEN 128
+/* 
+ * Linux limits the length of the file name to 255,
+ * isulad will create file by name "${ISULAD_CNI_NETWORK_CONF_FILE_PRE}${network_name}.conflist"
+ * when create native network,so we limit the length of the network name to 200.
+ */
+#define MAX_NETWORK_NAME_LEN 200
 
 #define LOGIN_USERNAME_LEN 255
 #define LOGIN_PASSWORD_LEN 255
@@ -320,6 +325,8 @@ struct signame {
         }                         \
     } while (0)
 
+void util_swap_ptr(void **p1, void **p2);
+
 int util_mem_realloc(void **newptr, size_t newsize, void *oldptr, size_t oldsize);
 
 int util_check_inherited(bool closeall, int fd_to_ignore);
@@ -401,6 +408,8 @@ int util_umount_residual_shm(const char *mount_info, const char *target);
 int util_create_shm_path(const char *spath, const int64_t shm_size);
 
 int util_chown_for_shm(const char *shm_path, const char *user_remap);
+
+void set_child_process_pdeathsig(void);
 
 /**
  * retry_cnt: max count of call cb;

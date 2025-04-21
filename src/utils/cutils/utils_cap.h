@@ -16,13 +16,13 @@
 #ifndef UTILS_CUTILS_UTILS_CAP_H
 #define UTILS_CUTILS_UTILS_CAP_H
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 #include <stdbool.h>
 #include <stddef.h>
 #include <linux/capability.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 bool util_valid_cap(const char *cap);
 

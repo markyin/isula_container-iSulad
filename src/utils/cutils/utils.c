@@ -59,6 +59,17 @@ int malloc_trim(size_t pad)
 }
 #endif
 
+void util_swap_ptr(void **p1, void **p2)
+{
+    void *tmp;
+    if (p1 == NULL || p2 == NULL) {
+        return;
+    }
+    tmp = *p1;
+    *p1 = *p2;
+    *p2 = tmp;
+}
+
 int util_mem_realloc(void **newptr, size_t newsize, void *oldptr, size_t oldsize)
 {
     void *tmp = NULL;
@@ -1431,7 +1442,8 @@ static void normalized_host_arch(char **host_arch, struct utsname uts)
         { "armhf", "arm" },
         { "armel", "arm" },
         { "mips64le", "mips64le" },
-        { "mips64el", "mips64le" }
+        { "mips64el", "mips64le" },
+        { "loongarch64", "loong64" }
     };
     size_t i = 0;
 
@@ -1598,10 +1610,17 @@ defs_map_string_object *dup_map_string_empty_object(defs_map_string_object *src)
     }
 
     dst->keys = util_smart_calloc_s(sizeof(char *), src->len);
-    dst->values = util_smart_calloc_s(sizeof(defs_map_string_object_element *), src->len);
-    if (dst->keys == NULL || dst->values == NULL) {
+    if (dst->keys == NULL) {
         ERROR("Out of memory");
         ret = -1;
+        goto out;
+    }
+    dst->values = util_smart_calloc_s(sizeof(defs_map_string_object_element *), src->len);
+    if (dst->values == NULL) {
+        ERROR("Out of memory");
+        ret = -1;
+        free(dst->keys);
+        dst->keys = NULL;
         goto out;
     }
 
@@ -1687,4 +1706,11 @@ int util_chown_for_shm(const char *shm_path, const char *user_remap)
     }
 
     return 0;
+}
+
+void set_child_process_pdeathsig(void)
+{
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0) {
+        SYSERROR("Failed to set child process pdeathsig");
+    }
 }

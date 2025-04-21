@@ -38,10 +38,11 @@ namespace CRIV1 {
 class PodSandboxManagerService {
 public:
     PodSandboxManagerService(const std::string &podSandboxImage, service_executor_t *cb,
-                             std::shared_ptr<Network::PluginManager> pluginManager)
+                             std::shared_ptr<Network::PluginManager> pluginManager, bool enablePodEvents)
         : m_podSandboxImage(podSandboxImage)
         , m_cb(cb)
         , m_pluginManager(pluginManager)
+        , m_enablePodEvents(enablePodEvents)
     {
     }
     PodSandboxManagerService(const PodSandboxManagerService &) = delete;
@@ -55,8 +56,7 @@ public:
 
     void RemovePodSandbox(const std::string &podSandboxID, Errors &error);
 
-    auto PodSandboxStatus(const std::string &podSandboxID, Errors &error)
-    -> std::unique_ptr<runtime::v1::PodSandboxStatus>;
+    void PodSandboxStatus(const std::string &podSandboxID, runtime::v1::PodSandboxStatusResponse *reply, Errors &error);
 
     void ListPodSandbox(const runtime::v1::PodSandboxFilter &filter,
                         std::vector<std::unique_ptr<runtime::v1::PodSandbox>> &pods, Errors &error);
@@ -86,6 +86,9 @@ private:
     void UpdateSandboxConfig(runtime::v1::PodSandboxConfig &config, std::string &jsonCheckpoint, Errors &error);
     void SetupSandboxFiles(const std::string &resolvPath, const runtime::v1::PodSandboxConfig &config,
                            Errors &error);
+    void GenerateNetworkSetting(std::string &sandboxKey, std::string &network_setting_json, Errors &error);
+    void StartPodSandboxAndSetupNetowrk(std::shared_ptr<sandbox::Sandbox> sandbox, std::string &sandboxKey, std::string &sandboxName, std::string &networkMode, Errors &error);
+    void SetupNetowrkAndStartPodSandbox(std::shared_ptr<sandbox::Sandbox> sandbox, std::string &sandboxName, std::string &networkMode, Errors &error);
     void SetupSandboxNetwork(const std::shared_ptr<sandbox::Sandbox> sandbox, std::string &network_settings_json,
                              Errors &error);
     void ClearCniNetwork(const std::shared_ptr<sandbox::Sandbox> sandbox, Errors &error);
@@ -93,12 +96,7 @@ private:
     auto GetContainerListResponse(const std::string &readSandboxID,
                                   std::vector<std::string> &errors) -> std::unique_ptr<CStructWrapper<container_list_response>>;
     auto StopAllContainersInSandbox(const std::string &readSandboxID, Errors &error) -> int;
-    auto GetNetworkReady(const std::string &podSandboxID, Errors &error) -> bool;
     void RemoveAllContainersInSandbox(const std::string &readSandboxID, std::vector<std::string> &errors);
-    void ClearNetworkReady(const std::string &podSandboxID);
-    auto SharesHostNetwork(const container_inspect *inspect) -> runtime::v1::NamespaceMode;
-    auto SharesHostPid(const container_inspect *inspect) -> runtime::v1::NamespaceMode;
-    auto SharesHostIpc(const container_inspect *inspect) -> runtime::v1::NamespaceMode;
     void SetSandboxStatusNetwork(std::shared_ptr<sandbox::Sandbox> sandbox,
                                  std::unique_ptr<runtime::v1::PodSandboxStatus> &podStatus);
     void GetIPs(std::shared_ptr<sandbox::Sandbox> sandbox, std::vector<std::string> &ips);
@@ -108,7 +106,6 @@ private:
     auto GetAvailableBytes(const uint64_t &memoryLimit, const uint64_t &workingSetBytes) -> uint64_t;
     void GetPodSandboxCgroupMetrics(const std::string &cgroupParent, cgroup_metrics_t &cgroupMetrics,
                                     Errors &error);
-    auto GetSandboxKey(const container_inspect *inspect_data) -> std::string;
     void GetPodSandboxNetworkMetrics(const std::string &netnsPath,
                                      std::map<std::string, std::string> &annotations,
                                      std::vector<Network::NetworkInterfaceStats> &netMetrics, Errors &error);
@@ -123,18 +120,24 @@ private:
                                const std::vector<Network::NetworkInterfaceStats> &netMetrics,
                                const std::unique_ptr<ContainerManagerService> &containerManager,
                                std::unique_ptr<runtime::v1::PodSandboxStats> &podStats,
+                               sandbox::StatsInfo &statsInfo,
                                Errors &error);
     void GetFilterPodSandbox(const runtime::v1::PodSandboxStatsFilter *filter,
                              std::vector<std::string> &podSandboxIDs, Errors &error);
     void ApplySandboxLinuxOptions(const runtime::v1::LinuxPodSandboxConfig &lc, host_config *hc,
                                   container_config *custom_config, Errors &error);
+    auto GetPodSandboxStatus(const std::string &podSandboxID,
+                             Errors &error) -> std::unique_ptr<runtime::v1::PodSandboxStatus>;
+    void GetContainerStatuses(const std::string &podSandboxID,
+                              std::vector<std::unique_ptr<runtime::v1::ContainerStatus>> &containerStatuses,
+                              std::vector<std::string> &errors);
 
 private:
     std::string m_podSandboxImage;
     std::mutex m_networkReadyLock;
-    std::map<std::string, bool> m_networkReady;
     service_executor_t *m_cb { nullptr };
     std::shared_ptr<Network::PluginManager> m_pluginManager { nullptr };
+    bool m_enablePodEvents;
 };
 } // namespace CRI
 

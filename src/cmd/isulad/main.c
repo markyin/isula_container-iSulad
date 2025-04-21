@@ -82,6 +82,13 @@
 #include "network_api.h"
 #endif
 #include "id_name_manager.h"
+#include "cgroup.h"
+#ifdef ENABLE_CDI
+#include "cdi_operate_api.h"
+#endif /* ENABLE_CDI */
+#ifdef ENABLE_NRI
+#include "nri_plugin_ops.h"
+#endif
 
 sem_t g_daemon_shutdown_sem;
 sem_t g_daemon_wait_shutdown_sem;
@@ -283,6 +290,11 @@ static void daemon_shutdown()
 #ifdef ENABLE_NETWORK
     network_module_exit();
     EVENT("Network module exit completed");
+#endif
+
+#ifdef ENABLE_NRI
+    nri_adaption_shutdown();
+    EVENT("nri module exit completed");
 #endif
 
     clean_residual_files();
@@ -1252,7 +1264,7 @@ static int isulad_tmpdir_security_check(const char *tmp_dir)
 
 static int recreate_tmpdir(const char *tmp_dir)
 {
-    if (util_recursive_rmdir(tmp_dir, 0) != 0) {
+    if (util_path_remove(tmp_dir) != 0) {
         ERROR("Failed to remove directory %s", tmp_dir);
         return -1;
     }
@@ -1270,24 +1282,42 @@ static int do_ensure_isulad_tmpdir_security(const char *isulad_tmp_dir)
     int nret;
     char tmp_dir[PATH_MAX] = { 0 };
     char cleanpath[PATH_MAX] = { 0 };
+    char isulad_tmp_cleanpath[PATH_MAX] = { 0 };
 
-    nret = snprintf(tmp_dir, PATH_MAX, "%s/isulad_tmpdir", isulad_tmp_dir);
+    if (util_clean_path(isulad_tmp_dir, isulad_tmp_cleanpath, sizeof(isulad_tmp_cleanpath)) == NULL) {
+        ERROR("Failed to clean path for %s", isulad_tmp_dir);
+        return -1;
+    }
+
+    // Determine whether isulad_tmp_dir exists. If it does not exist, create it
+    // to prevent realpath from reporting errors because the folder does not exist.
+    if (!util_dir_exists(isulad_tmp_cleanpath)) {
+        nret = snprintf(tmp_dir, PATH_MAX, "%s/isulad_tmpdir", isulad_tmp_cleanpath);
+        if (nret < 0 || (size_t)nret >= PATH_MAX) {
+            ERROR("Failed to snprintf");
+            return -1;
+        }
+        INFO("iSulad tmpdir: %s does not exist, create it", isulad_tmp_dir);
+        return recreate_tmpdir(tmp_dir);
+    }
+
+    if (realpath(isulad_tmp_cleanpath, cleanpath) == NULL) {
+        ERROR("Failed to get real path for %s", tmp_dir);
+        return -1;
+    }
+
+    nret = snprintf(tmp_dir, PATH_MAX, "%s/isulad_tmpdir", cleanpath);
     if (nret < 0 || (size_t)nret >= PATH_MAX) {
         ERROR("Failed to snprintf");
         return -1;
     }
 
-    if (util_clean_path(tmp_dir, cleanpath, sizeof(cleanpath)) == NULL) {
-        ERROR("Failed to clean path for %s", tmp_dir);
-        return -1;
-    }
-
-    if (isulad_tmpdir_security_check(cleanpath) == 0) {
+    if (isulad_tmpdir_security_check(tmp_dir) == 0) {
         return 0;
     }
 
     INFO("iSulad tmpdir: %s does not meet security requirements, recreate it", isulad_tmp_dir);
-    return recreate_tmpdir(cleanpath);
+    return recreate_tmpdir(tmp_dir);
 }
 
 static int ensure_isulad_tmpdir_security()
@@ -1380,6 +1410,14 @@ static int isulad_server_init_common()
         goto out;
     }
 #endif
+
+#ifdef ENABLE_CDI
+    if (args->json_confs->enable_cdi &&
+        cdi_operate_registry_init(args->json_confs->cdi_spec_dirs, args->json_confs->cdi_spec_dirs_len) != 0) {
+        ERROR("Failed to init CDI module");
+        goto out;
+    }
+#endif /* ENABLE_CDI */
 
     if (spec_module_init() != 0) {
         ERROR("Failed to init spec module");
@@ -1610,7 +1648,9 @@ static void *do_shutdown_handler(void *arg)
 
     prctl(PR_SET_NAME, "Shutdown");
 
-    sem_wait(&g_daemon_shutdown_sem);
+    while(sem_wait(&g_daemon_shutdown_sem) == -1 && errno == EINTR) {
+        continue;
+    }
 
     daemon_shutdown();
 
@@ -1638,11 +1678,6 @@ out:
 static int start_daemon_threads()
 {
     int ret = -1;
-
-    if (new_shutdown_handler()) {
-        ERROR("Create new shutdown handler thread failed");
-        goto out;
-    }
 
     if (events_module_init() != 0) {
         goto out;
@@ -1685,6 +1720,11 @@ static int pre_init_daemon(int argc, char **argv)
      */
     if (geteuid() != 0) {
         SYSERROR("iSulad must be called by root");
+        goto out;
+    }
+
+    if (cgroup_ops_init() != 0) {
+        ERROR("Failed to init cgroup");
         goto out;
     }
 
@@ -1790,9 +1830,23 @@ int main(int argc, char **argv)
         goto failure;
     }
 
+    // after all modules are initialized, enable the shutdown handler to
+    // prevent shutdown handler from cleaning up incompletely initialized modules.
+    if (new_shutdown_handler()) {
+        ERROR("Create new shutdown handler thread failed");
+        goto failure;
+    }
+
 #ifdef ENABLE_PLUGIN
     if (start_plugin_manager()) {
         ERROR("Failed to init plugin_manager");
+        goto failure;
+    }
+#endif
+
+#ifdef ENABLE_NRI
+    if (!nri_adaption_init()) {
+        ERROR("Failed to init nri adaption");
         goto failure;
     }
 #endif
@@ -1816,7 +1870,9 @@ int main(int argc, char **argv)
 
     server_common_start();
 
-    sem_wait(&g_daemon_wait_shutdown_sem);
+    while(sem_wait(&g_daemon_wait_shutdown_sem) == -1 && errno == EINTR) {
+        continue;
+    }
 
     DAEMON_CLEAR_ERRMSG();
     return 0;

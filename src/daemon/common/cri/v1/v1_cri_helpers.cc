@@ -36,6 +36,10 @@
 #include "isulad_config.h"
 #include "sha256.h"
 #include "util_archive.h"
+#include "v1_naming.h"
+#ifdef ENABLE_CDI
+#include "cdi_operate_api.h"
+#endif /* ENABLE_CDI */
 
 namespace CRIHelpersV1 {
 
@@ -56,26 +60,6 @@ auto ContainerStatusToRuntime(Container_Status status) -> runtime::v1::Container
     }
 }
 
-auto CheckpointToSandbox(const std::string &id, const CRI::PodSandboxCheckpoint &checkpoint)
--> std::unique_ptr<runtime::v1::PodSandbox>
-{
-    std::unique_ptr<runtime::v1::PodSandbox> result(new (std::nothrow) runtime::v1::PodSandbox);
-    if (result == nullptr) {
-        return nullptr;
-    }
-    runtime::v1::PodSandboxMetadata *metadata = new (std::nothrow) runtime::v1::PodSandboxMetadata;
-    if (metadata == nullptr) {
-        return nullptr;
-    }
-
-    metadata->set_name(checkpoint.GetName());
-    metadata->set_namespace_(checkpoint.GetNamespace());
-    result->set_allocated_metadata(metadata);
-    result->set_id(id);
-    result->set_state(runtime::v1::SANDBOX_NOTREADY);
-
-    return result;
-}
 
 void UpdateCreateConfig(container_config *createConfig, host_config *hc,
                         const runtime::v1::ContainerConfig &config, const std::string &podSandboxID,
@@ -198,23 +182,23 @@ auto GenerateEnvList(const ::google::protobuf::RepeatedPtrField<::runtime::v1::K
     return vect;
 }
 
-auto ValidateCheckpointKey(const std::string &key, Errors &error) -> bool
-{
-    const std::string PATTERN { "^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$" };
+// auto ValidateCheckpointKey(const std::string &key, Errors &error) -> bool
+// {
+//     const std::string PATTERN { "^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$" };
 
-    if (key.empty()) {
-        goto err_out;
-    }
+//     if (key.empty()) {
+//         goto err_out;
+//     }
 
-    if (key.size() <= CRIHelpers::Constants::MAX_CHECKPOINT_KEY_LEN &&
-        util_reg_match(PATTERN.c_str(), key.c_str()) == 0) {
-        return true;
-    }
+//     if (key.size() <= CRIHelpers::Constants::MAX_CHECKPOINT_KEY_LEN &&
+//         util_reg_match(PATTERN.c_str(), key.c_str()) == 0) {
+//         return true;
+//     }
 
-err_out:
-    error.Errorf("invalid key: %s", key.c_str());
-    return false;
-}
+// err_out:
+//     error.Errorf("invalid key: %s", key.c_str());
+//     return false;
+// }
 
 auto ToIsuladContainerStatus(const runtime::v1::ContainerStateValue &state) -> std::string
 {
@@ -361,41 +345,35 @@ void AddSecurityOptsToHostConfig(std::vector<std::string> &securityOpts, host_co
     }
 
 }
-void GetContainerSandboxID(const std::string &containerID, std::string &realContainerID, std::string &sandboxID,
-                           Errors &error)
+#ifdef ENABLE_SANDBOXER
+static defs_map_string_object_sandboxer_element *GetCRISandboxer(
+    const std::string &runtime, struct service_arguments *args)
 {
-    std::string PodID;
-    container_inspect *info = CRIHelpers::InspectContainer(containerID, error, false);
-    if (error.NotEmpty()) {
-        error.Errorf("Failed to inspect container %s: %s", containerID.c_str(), error.GetCMessage());
-        return;
-    }
+    defs_map_string_object_sandboxer_element *criSandboxer = nullptr;
+    defs_map_string_object_sandboxer *criSandboxerList = nullptr;
 
-    // TODO: Refactor after adding the ability to use sandbox manager for sandboxid query
-    if (info->config != nullptr && info->config->labels != nullptr) {
-        for (size_t j = 0; j < info->config->labels->len; j++) {
-            if (strcmp(info->config->labels->keys[j], CRIHelpers::Constants::SANDBOX_ID_LABEL_KEY.c_str()) == 0
-                && strcmp(info->config->labels->values[j], "") != 0) {
-                PodID = info->config->labels->values[j];
-                break;
-            }
+    criSandboxerList = args->json_confs->cri_sandboxers;
+    for (size_t i = 0; i < criSandboxerList->len; i++) {
+        if (criSandboxerList->keys[i] == nullptr || criSandboxerList->values[i] == nullptr ||
+            criSandboxerList->values[i]->name == nullptr) {
+            WARN("CRI runtimes key or value is null");
+            continue;
+        }
+
+        if (runtime == std::string(criSandboxerList->keys[i])) {
+            criSandboxer = criSandboxerList->values[i];
+            break; 
         }
     }
-
-    if (PodID.empty()) {
-        error.Errorf("Failed to get sandbox id for container %s", containerID.c_str());
-    } else {
-        sandboxID = PodID;
-    }
-    realContainerID = info->id;
+    return criSandboxer;
 }
 
 std::string CRISandboxerConvert(const std::string &runtime)
 {
     std::string sandboxer;
-    defs_map_string_object_sandboxer *criSandboxerList = nullptr;
+    defs_map_string_object_sandboxer_element *criSandboxer = nullptr;
 
-    if (runtime.empty() || runtime == DEFAULT_SANDBOXER_NAME) {
+    if (runtime.empty()) {
         return DEFAULT_SANDBOXER_NAME;
     }
 
@@ -410,24 +388,54 @@ std::string CRISandboxerConvert(const std::string &runtime)
         goto out;
     }
 
-    criSandboxerList = args->json_confs->cri_sandboxers;
-    for (size_t i = 0; i < criSandboxerList->len; i++) {
-        if (criSandboxerList->keys[i] == nullptr || criSandboxerList->values[i] == nullptr ||
-            criSandboxerList->values[i]->name == nullptr) {
-            WARN("CRI runtimes key or value is null");
-            continue;
-        }
-
-        if (runtime == std::string(criSandboxerList->keys[i])) {
-            sandboxer = std::string(criSandboxerList->values[i]->name);
-            break;
-        }
+    sandboxer = DEFAULT_SANDBOXER_NAME;
+    criSandboxer = GetCRISandboxer(runtime, args);
+    if (criSandboxer != nullptr) {
+        sandboxer = std::string(criSandboxer->name);
     }
 
 out:
     (void)isulad_server_conf_unlock();
     return sandboxer;
 }
+
+#ifdef ENABLE_REMOTE_IMAGE
+std::string GetCRISandboxerImageType(const std::string &runtime)
+{
+    std::string imageType = "";
+    defs_map_string_object_sandboxer_element *criSandboxer = nullptr;
+
+    if (runtime.empty()) {
+        return imageType;
+    }
+
+    if (isulad_server_conf_rdlock()) {
+        ERROR("Lock isulad server conf failed");
+        return imageType;
+    }
+
+    struct service_arguments *args = conf_get_server_conf();
+    if (args == nullptr || args->json_confs == nullptr || args->json_confs->cri_sandboxers == nullptr) {
+        ERROR("Cannot get cri sandboxer list");
+        goto out;
+    }
+
+    criSandboxer = GetCRISandboxer(runtime, args);
+    if (criSandboxer != nullptr && criSandboxer->image_type != nullptr) {
+        imageType = std::string(criSandboxer->image_type);
+    }
+
+out:
+    (void)isulad_server_conf_unlock();
+    return imageType;
+}
+#endif
+#else
+std::string CRISandboxerConvert(const std::string &runtime)
+{
+    return DEFAULT_SANDBOXER_NAME;
+}
+#endif
 
 void ApplySandboxSecurityContextToHostConfig(const runtime::v1::LinuxSandboxSecurityContext &context, host_config *hc,
                                              Errors &error)
@@ -465,87 +473,304 @@ void ApplySandboxSecurityContextToHostConfig(const runtime::v1::LinuxSandboxSecu
 auto LoadCheckpointConfigFiles(const std::string &image, char **restore_target, oci_runtime_spec **ociconfig,
                                host_config **hostconfig, container_config_v2 **configv2, Errors &error) -> int
 {
-    if (image.empty() || restore_target == nullptr || ociconfig == nullptr || hostconfig == nullptr || configv2 == nullptr) {
-        ERROR("Invalid input arguments");
-        error.Errorf("Invalid input arguments");
-        return -1;
-    }
-
     int ret = 0;
-    __isula_auto_free char *rootDir { nullptr };
     __isula_auto_free char *errmsg { nullptr };
-    __isula_auto_free parser_error perror { nullptr };
-    __isula_auto_free char *configPathTmp { nullptr };
-    struct parser_context ctx {
-        OPT_GEN_SIMPLIFY, 0
-    };
 
-    rootDir = conf_get_isulad_rootdir();
-    if (rootDir == nullptr) {
-        ERROR("Failed to get isulad rootdir");
-        error.Errorf("Failed to get isulad rootdir");
-        return -1;
-    }
-    if (untar_checkpoint_files(image.c_str(), rootDir, restore_target, &errmsg) != 0) {
-        ERROR("Failed to untar image %s, %s", image.c_str(), errmsg);
-        error.Errorf("Failed to untar image %s, %s", image.c_str(), errmsg);
-        return -1;
+    ret = load_checkpoint_config_files(image.c_str(), restore_target, ociconfig, hostconfig, configv2, &errmsg);
+
+    if (ret != 0) {
+        if (errmsg != nullptr) {
+            error.SetError(errmsg);
+        } else {
+            error.SetError("Unknown error occurred while loading checkpoint files.");
+        }
     }
 
-    configPathTmp = util_path_join(*restore_target, OCI_CONFIG_JSON);
-    if (configPathTmp == nullptr) {
-        ERROR("Failed to get config path %s", OCI_CONFIG_JSON);
-        error.Errorf("Failed to get config path %s", OCI_CONFIG_JSON);
-        return -1;
-    }
-    *ociconfig = oci_runtime_spec_parse_file(configPathTmp, &ctx, &perror);
-    if (*ociconfig == nullptr) {
-        ERROR("Failed to parse config file:%s", perror);
-        error.Errorf("Failed to parse config file:%s", perror);
-        ret = -1;
-        goto free_out;
-    }
-    UTIL_FREE_AND_SET_NULL(configPathTmp);
-
-    configPathTmp = util_path_join(*restore_target, HOSTCONFIGJSON);
-    if (configPathTmp == nullptr) {
-        ERROR("Failed to get config path %s", HOSTCONFIGJSON);
-        error.Errorf("Failed to get config path %s", HOSTCONFIGJSON);
-        ret = -1;
-        goto free_out;
-    }
-    *hostconfig = host_config_parse_file(configPathTmp, &ctx, &perror);
-    if (*hostconfig == nullptr) {
-        ERROR("Failed to parse config file:%s", perror);
-        error.Errorf("Failed to parse config file:%s", perror);
-        ret = -1;
-        goto free_out;
-    }
-    UTIL_FREE_AND_SET_NULL(configPathTmp);
-
-    configPathTmp = util_path_join(*restore_target, CONFIG_V2_JSON);
-    if (configPathTmp == nullptr) {
-        ERROR("Failed to get config path %s", CONFIG_V2_JSON);
-        error.Errorf("Failed to get config path %s", CONFIG_V2_JSON);
-        ret = -1;
-        goto free_out;
-    }
-    *configv2 = container_config_v2_parse_file(configPathTmp, &ctx, &perror);
-    if (*configv2== nullptr) {
-        ERROR("Failed to parse config file:%s", perror);
-        error.Errorf("Failed to parse config file:%s", perror);
-        ret = -1;
-        goto free_out;
-    }
-    UTIL_FREE_AND_SET_NULL(configPathTmp);
-    goto out;
-
-free_out:
-    free_oci_runtime_spec(*ociconfig);
-    free_host_config(*hostconfig);
-    free_container_config_v2(*configv2);
-out:
     return ret;
 }
+void PackContainerImageToStatus(
+    container_inspect *inspect, std::unique_ptr<runtime::v1::ContainerStatus> &contStatus, Errors &error)
+{
+    if (inspect->config == nullptr) {
+        return;
+    }
+
+    if (inspect->config->image != nullptr) {
+        contStatus->mutable_image()->set_image(inspect->config->image);
+    }
+
+    contStatus->set_image_ref(CRIHelpers::ToPullableImageID(inspect->config->image, inspect->config->image_ref));
+}
+
+void UpdateBaseStatusFromInspect(
+    container_inspect *inspect, int64_t &createdAt, int64_t &startedAt, int64_t &finishedAt,
+    std::unique_ptr<runtime::v1::ContainerStatus> &contStatus)
+{
+    runtime::v1::ContainerState state { runtime::v1::CONTAINER_UNKNOWN };
+    std::string reason;
+    std::string message;
+    int32_t exitCode { 0 };
+
+    if (inspect->state == nullptr) {
+        goto pack_status;
+    }
+
+    if (inspect->state->running) {
+        // Container is running
+        state = runtime::v1::CONTAINER_RUNNING;
+    } else {
+        // Container is not running.
+        if (finishedAt != 0) { // Case 1
+            state = runtime::v1::CONTAINER_EXITED;
+            if (inspect->state->exit_code == 0) {
+                reason = "Completed";
+            } else {
+                reason = "Error";
+            }
+        } else if (inspect->state->exit_code != 0) { // Case 2
+            state = runtime::v1::CONTAINER_EXITED;
+            finishedAt = createdAt;
+            startedAt = createdAt;
+            reason = "ContainerCannotRun";
+        } else { // Case 3
+            state = runtime::v1::CONTAINER_CREATED;
+        }
+#ifdef ENABLE_OOM_MONITOR
+        if (inspect->state->oom_killed == true) {
+            reason = "OOMKilled";
+        }
+#endif
+        if (inspect->state->error != nullptr) {
+            message = inspect->state->error;
+        }
+        exitCode = (int32_t)inspect->state->exit_code;
+    }
+
+pack_status:
+    contStatus->set_exit_code(exitCode);
+    contStatus->set_state(state);
+    contStatus->set_created_at(createdAt);
+    contStatus->set_started_at(startedAt);
+    contStatus->set_finished_at(finishedAt);
+    contStatus->set_reason(reason);
+    contStatus->set_message(message);
+}
+
+void PackLabelsToStatus(container_inspect *inspect,
+                        std::unique_ptr<runtime::v1::ContainerStatus> &contStatus)
+{
+    if (inspect->config == nullptr || inspect->config->labels == nullptr) {
+        return;
+    }
+    CRIHelpers::ExtractLabels(inspect->config->labels, *contStatus->mutable_labels());
+    CRIHelpers::ExtractAnnotations(inspect->config->annotations, *contStatus->mutable_annotations());
+    for (size_t i = 0; i < inspect->config->labels->len; i++) {
+        if (strcmp(inspect->config->labels->keys[i], CRIHelpers::Constants::CONTAINER_LOGPATH_LABEL_KEY.c_str()) == 0) {
+            contStatus->set_log_path(inspect->config->labels->values[i]);
+            break;
+        }
+    }
+}
+
+void ConvertMountsToStatus(container_inspect *inspect,
+                           std::unique_ptr<runtime::v1::ContainerStatus> &contStatus)
+{
+    for (size_t i = 0; i < inspect->mounts_len; i++) {
+        runtime::v1::Mount *mount = contStatus->add_mounts();
+        mount->set_host_path(inspect->mounts[i]->source);
+        mount->set_container_path(inspect->mounts[i]->destination);
+        mount->set_readonly(!inspect->mounts[i]->rw);
+        if (inspect->mounts[i]->propagation == nullptr || strcmp(inspect->mounts[i]->propagation, "rprivate") == 0) {
+            mount->set_propagation(runtime::v1::PROPAGATION_PRIVATE);
+        } else if (strcmp(inspect->mounts[i]->propagation, "rslave") == 0) {
+            mount->set_propagation(runtime::v1::PROPAGATION_HOST_TO_CONTAINER);
+        } else if (strcmp(inspect->mounts[i]->propagation, "rshared") == 0) {
+            mount->set_propagation(runtime::v1::PROPAGATION_BIDIRECTIONAL);
+        }
+        // Note: Can't set SeLinuxRelabel
+    }
+}
+
+void ConvertResourcesToStatus(container_inspect *inspect,
+                              std::unique_ptr<runtime::v1::ContainerStatus> &contStatus)
+{
+    if (inspect->resources == nullptr) {
+        return;
+    }
+    runtime::v1::LinuxContainerResources *resources = contStatus->mutable_resources()->mutable_linux();
+    if (inspect->resources->cpu_shares != 0) {
+        resources->set_cpu_shares(inspect->resources->cpu_shares);
+    }
+    if (inspect->resources->cpu_period != 0) {
+        resources->set_cpu_period(inspect->resources->cpu_period);
+    }
+    if (inspect->resources->cpu_quota != 0) {
+        resources->set_cpu_quota(inspect->resources->cpu_quota);
+    }
+    if (inspect->resources->memory != 0) {
+        resources->set_memory_limit_in_bytes(inspect->resources->memory);
+    }
+    if (inspect->resources->memory_swap != 0) {
+        resources->set_memory_swap_limit_in_bytes(inspect->resources->memory_swap);
+    }
+    for (size_t i = 0; i < inspect->resources->hugetlbs_len; i++) {
+        runtime::v1::HugepageLimit *hugepage = resources->add_hugepage_limits();
+        hugepage->set_page_size(inspect->resources->hugetlbs[i]->page_size);
+        hugepage->set_limit(inspect->resources->hugetlbs[i]->limit);
+    }
+    if (inspect->resources->unified != nullptr) {
+        for (size_t i = 0; i < inspect->resources->unified->len; i++) {
+            auto &resUnified = *(resources->mutable_unified());
+            resUnified[inspect->resources->unified->keys[i]] = inspect->resources->unified->values[i];
+        }
+    }
+}
+
+void ContainerStatusToGRPC(container_inspect *inspect,
+                           std::unique_ptr<runtime::v1::ContainerStatus> &contStatus,
+                           Errors &error)
+{
+    if (inspect->id != nullptr) {
+        contStatus->set_id(inspect->id);
+    }
+
+    int64_t createdAt {};
+    int64_t startedAt {};
+    int64_t finishedAt {};
+    CRIHelpers::GetContainerTimeStamps(inspect, &createdAt, &startedAt, &finishedAt, error);
+    if (error.NotEmpty()) {
+        return;
+    }
+    contStatus->set_created_at(createdAt);
+    contStatus->set_started_at(startedAt);
+    contStatus->set_finished_at(finishedAt);
+
+    PackContainerImageToStatus(inspect, contStatus, error);
+    UpdateBaseStatusFromInspect(inspect, createdAt, startedAt, finishedAt, contStatus);
+    PackLabelsToStatus(inspect, contStatus);
+    CRINamingV1::ParseContainerName(contStatus->annotations(), contStatus->mutable_metadata(), error);
+    if (error.NotEmpty()) {
+        return;
+    }
+    ConvertMountsToStatus(inspect, contStatus);
+    ConvertResourcesToStatus(inspect, contStatus);
+}
+
+std::unique_ptr<runtime::v1::ContainerStatus> GetContainerStatus(service_executor_t *m_cb,
+                                                                 const std::string &containerID, Errors &error)
+{
+    if (m_cb == nullptr) {
+        error.SetError("Invalid input arguments: empty service executor");
+        return nullptr;
+    }
+
+    if (containerID.empty()) {
+        error.SetError("Empty container id");
+        return nullptr;
+    }
+
+    std::string realContainerID = CRIHelpers::GetRealContainerOrSandboxID(m_cb, containerID, false, error);
+    if (error.NotEmpty()) {
+        ERROR("Failed to find container id %s: %s", containerID.c_str(), error.GetCMessage());
+        error.Errorf("Failed to find container id %s: %s", containerID.c_str(), error.GetCMessage());
+        return nullptr;
+    }
+
+    container_inspect *inspect = CRIHelpers::InspectContainer(realContainerID, error, false);
+    if (error.NotEmpty()) {
+        return nullptr;
+    }
+    if (inspect == nullptr) {
+        error.SetError("Get null inspect");
+        return nullptr;
+    }
+    using ContainerStatusPtr = std::unique_ptr<runtime::v1::ContainerStatus>;
+    ContainerStatusPtr contStatus(new (std::nothrow) runtime::v1::ContainerStatus);
+    if (contStatus == nullptr) {
+        error.SetError("Out of memory");
+        free_container_inspect(inspect);
+        return nullptr;
+    }
+
+    ContainerStatusToGRPC(inspect, contStatus, error);
+
+    free_container_inspect(inspect);
+    return contStatus;
+}
+
+#ifdef ENABLE_CDI
+static int InsertCDIDevices(std::unordered_set<std::string> &fromCRI, const std::string &devName,
+                            string_array *requested, Errors &err)
+{
+    if (fromCRI.find(devName) == fromCRI.end()) {
+        fromCRI.insert(devName);
+        if (util_append_string_array(requested, devName.c_str()) != 0) {
+            ERROR("Out of memory");
+            err.Errorf("Out of memory");
+            return -1;
+        }
+        DEBUG("Appended device: %s", devName.c_str());
+    } else {
+        INFO("Skipping duplicate CDI device %s", devName.c_str());
+    }
+    return 0;
+}
+
+void GenerateCDIRequestedDevices(const runtime::v1::ContainerConfig &config, host_config *hostconfig, Errors &err)
+{
+    std::unordered_set<std::string> fromCRI;
+    __isula_auto_string_array_t string_array *requested = nullptr;
+    __isula_auto_string_array_t string_array *keys = nullptr;
+    __isula_auto_string_array_t string_array *devices = nullptr;
+    json_map_string_string *annotations = nullptr;
+    __isula_auto_free char *error = nullptr;
+
+    if (hostconfig == nullptr) {
+        ERROR("Invalid input arguments");
+        err.Errorf("Invalid input arguments");
+        return;
+    }
+
+    if (config.cdi_devices().empty() && config.annotations().empty()) {
+        return;
+    }
+    requested = (string_array *)util_common_calloc_s(sizeof(*requested));
+    if (requested == nullptr) {
+        ERROR("Out of memory");
+        err.Errorf("Out of memory");
+        return;
+    }
+    if (!config.cdi_devices().empty()) {
+        for (int i = 0; i < config.cdi_devices().size(); i++) {
+            if (InsertCDIDevices(fromCRI, config.cdi_devices(i).name(), requested, err) != 0) {
+                goto free_out;
+            }
+        }
+    }
+    if (!config.annotations().empty()) {
+        annotations = CRIHelpers::MakeAnnotations(config.annotations(), err);
+        if (err.NotEmpty()) {
+            goto free_out;
+        }
+        if (cdi_operate_parse_annotations(annotations, &keys, &devices, &error) != 0) {
+            ERROR("Failed to parse CDI annotations: %s", error);
+            err.Errorf("Failed to parse CDI annotations: %s", error);
+            goto free_out;
+        }
+        for (size_t i = 0; i < devices->len; i++) {
+            if (InsertCDIDevices(fromCRI, std::string(devices->items[i]), requested, err) != 0) {
+                goto free_out;
+            }
+        }
+    }
+    hostconfig->cdi_requested_devices = requested->items;
+    requested->items = nullptr;
+    hostconfig->cdi_requested_devices_len = requested->len;
+    requested->len = 0;
+
+free_out:
+    free_json_map_string_string(annotations);
+}
+#endif /* ENABLE_CDI */
 
 } // v1 namespace CRIHelpers

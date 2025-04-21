@@ -72,7 +72,7 @@ void ContainerRestoreService::FillResponseTogRPC(void *containerRes, containers:
     if (response->id != nullptr) {
         gresponse->set_id(response->id);
     }
-    ResponseToGrpc(response, gresponse);
+
 }
 
 void ContainerRestoreService::CleanUp(void *containerReq, void *containerRes)

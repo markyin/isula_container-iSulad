@@ -19,6 +19,7 @@
 #include <isula_libutils/host_config.h>
 #include <isula_libutils/container_config.h>
 #include <isula_libutils/auto_cleanup.h>
+#include <isula_libutils/container_network_settings.h>
 #include <algorithm>
 
 #include "checkpoint_handler.h"
@@ -36,6 +37,10 @@
 #include "sandbox_manager.h"
 #include "transform.h"
 #include "isulad_config.h"
+#include "mailbox.h"
+#ifdef ENABLE_NRI
+#include "nri_adaption.h"
+#endif
 
 namespace CRIV1 {
 void PodSandboxManagerService::PrepareSandboxData(const runtime::v1::PodSandboxConfig &config,
@@ -269,12 +274,6 @@ void PodSandboxManagerService::SetupSandboxNetwork(const std::shared_ptr<sandbox
     std::map<std::string, std::string> networkOptions;
     networkOptions["UID"] = config.metadata().uid();
 
-    if (prepare_network_namespace(sandboxKey.c_str(), false, 0) != 0) {
-        error.Errorf("Failed to prepare network namespace: %s", sandboxKey.c_str());
-        ERROR("Failed to prepare network namespace: %s", sandboxKey.c_str());
-        return;
-    }
-
     // Setup networking for the sandbox.
     m_pluginManager->SetUpPod(config.metadata().namespace_(), config.metadata().name(),
                               Network::DEFAULT_NETWORK_INTERFACE_NAME, sandbox->GetId(), stdAnnos, networkOptions,
@@ -291,6 +290,173 @@ void PodSandboxManagerService::SetupSandboxNetwork(const std::shared_ptr<sandbox
     DEBUG("set %s ready", sandbox->GetId().c_str());
 }
 
+void PodSandboxManagerService::GenerateNetworkSetting(std::string &sandboxKey, std::string &network_setting_json, Errors &error)
+{
+    container_network_settings *settings = NULL;
+    __isula_auto_free char *jerr = NULL;
+    __isula_auto_free char *setting_json { nullptr };
+
+    settings = (container_network_settings *)util_common_calloc_s(sizeof(container_network_settings));
+    if (settings == NULL) {
+        ERROR("Out of memory");
+        error.Errorf("Out of memory");
+        return;
+    }
+
+    auto settingsWarpper = std::unique_ptr<CStructWrapper<container_network_settings>>(new CStructWrapper<container_network_settings>(settings, free_container_network_settings));
+
+    settings->sandbox_key = util_strdup_s(sandboxKey.c_str());
+    if (settings->sandbox_key == NULL) {
+        ERROR("Failed to set sandbox key for network setting");
+        error.Errorf("Failed to set sandbox key for network setting");
+        return;
+    }
+
+    setting_json = container_network_settings_generate_json(settings, nullptr, &jerr);
+    if (setting_json == nullptr) {
+        error.Errorf("Get network settings json err:%s", jerr);
+    }
+
+    network_setting_json = std::string(setting_json);
+}
+
+void PodSandboxManagerService::StartPodSandboxAndSetupNetowrk(std::shared_ptr<sandbox::Sandbox> sandbox, std::string &sandboxKey, std::string &sandboxName, std::string &networkMode, Errors &error)
+{
+    cri_container_message_t msg = { 0 };
+    std::string network_setting_json;
+    Errors stopError;
+
+    // Step 8.2.1: Call sandbox create.
+    sandbox->Create(error);
+    if (error.NotEmpty()) {
+        ERROR("Failed to create sandbox: %s", sandboxName.c_str());
+        // clean_sandbox to be consisent with CRI v1alpha
+        goto cleanup_sandbox;
+    }
+
+    msg.container_id = sandbox->GetId().c_str();
+    msg.sandbox_id = sandbox->GetId().c_str();
+    msg.type = CRI_CONTAINER_MESSAGE_TYPE_CREATED;
+    mailbox_publish(MAILBOX_TOPIC_CRI_CONTAINER, &msg);
+
+    // Step 8.2.2: Save network settings json to disk
+    // Update network settings before start sandbox since sandbox container will use the sandbox key
+    if (namespace_is_cni(networkMode.c_str())) {
+        GenerateNetworkSetting(sandboxKey, network_setting_json, error);
+        // If saving network settings failed, ignore error
+        if (error.NotEmpty()) {
+            ERROR("Failed to generate networksetting :%s", error.GetCMessage());
+            return;
+        }        
+
+        sandbox->UpdateNetworkSettings(network_setting_json, error);
+        // If saving network settings failed, ignore error
+        if (error.NotEmpty()) {
+            ERROR("%s", error.GetCMessage());
+            return;
+        }
+    }
+
+    // Step 8.2.3: Call sandbox start.
+    sandbox->Start(error);
+    if (error.NotEmpty()) {
+        ERROR("Failed to start sandbox: %s", sandboxName.c_str());
+        return;
+    }
+
+    // Step 8.2.4:Setup networking for the sandbox.
+    SetupSandboxNetwork(sandbox, network_setting_json, error);
+    if (error.NotEmpty()) {
+        goto stop_sandbox;
+    }
+
+    // Step 8.2.5:update Network settings after setup network to update ip info.
+    if (namespace_is_cni(networkMode.c_str())) {
+        Errors tmpErr;
+        sandbox->UpdateNetworkSettings(network_setting_json, tmpErr);
+        // If saving network settings failed, ignore error
+        if (tmpErr.NotEmpty()) {
+            WARN("%s", tmpErr.GetCMessage());
+        }
+    }
+
+    return;
+stop_sandbox:
+    CRIHelpers::StopContainerHelper(m_cb, sandbox->GetId(), 0, stopError);
+    WARN("Error stop container: %s: %s", sandbox->GetId().c_str(), stopError.GetCMessage());
+    return;
+cleanup_sandbox:
+   sandbox::SandboxManager::GetInstance()->DeleteSandbox(sandbox->GetId(), error);
+   if (error.NotEmpty()) {
+    WARN("Error remove container: %s: %s", sandbox->GetId().c_str(), error.GetCMessage());
+   }
+}
+
+void PodSandboxManagerService::SetupNetowrkAndStartPodSandbox(std::shared_ptr<sandbox::Sandbox> sandbox, std::string &sandboxName, std::string &networkMode, Errors &error)
+{
+    cri_container_message_t msg = { 0 };
+    std::string network_setting_json;
+    bool clean_sandbox = true;
+
+    // Step 8.1.1: Setup networking for the sandbox.
+    // Setup sandbox network before create sandbox since the remote create might fail for sandbox
+    SetupSandboxNetwork(sandbox, network_setting_json, error);
+    if (error.NotEmpty()) {
+        return;
+    }
+
+    // Step 8.1.2: Call sandbox create.
+    sandbox->Create(error);
+    if (error.NotEmpty()) {
+        ERROR("Failed to create sandbox: %s", sandboxName.c_str());
+        goto cleanup_network;
+    }
+
+    // clean_sandbox is false, no need to clean sandbox to be consisent with CRI v1alpha
+    clean_sandbox = false;
+    msg.container_id = sandbox->GetId().c_str();
+    msg.sandbox_id = sandbox->GetId().c_str();
+    msg.type = CRI_CONTAINER_MESSAGE_TYPE_CREATED;
+    mailbox_publish(MAILBOX_TOPIC_CRI_CONTAINER, &msg);
+
+    // Step 8.1.3: Save network settings json to disk
+    // Update network settings before start sandbox since sandbox container will use the sandbox key
+    if (namespace_is_cni(networkMode.c_str())) {
+        Errors tmpErr;
+        sandbox->UpdateNetworkSettings(network_setting_json, tmpErr);
+        // If saving network settings failed, ignore error
+        if (tmpErr.NotEmpty()) {
+            WARN("%s", tmpErr.GetCMessage());
+        }
+    }
+
+    // Step 8.1.4: Call sandbox start.
+    sandbox->Start(error);
+    if (error.NotEmpty()) {
+        ERROR("Failed to start sandbox: %s", sandboxName.c_str());
+        // If start failed, sandbox should be NotReady, we cleanup network, but delete sandbox in remove
+        goto cleanup_network;
+    }
+    return;
+
+cleanup_network:
+    if (namespace_is_cni(sandbox->GetNetMode().c_str())) {
+        Errors clearErr;
+        ClearCniNetwork(sandbox, clearErr);
+        if (clearErr.NotEmpty()) {
+            ERROR("Failed to clean cni network: %s", clearErr.GetCMessage());
+            return;
+        }
+    }
+    if (clean_sandbox) {
+        sandbox::SandboxManager::GetInstance()->DeleteSandbox(sandbox->GetId(), error);
+        if (error.NotEmpty()) {
+            WARN("Error remove sanbox: %s: %s", sandbox->GetId().c_str(), error.GetCMessage());
+        }
+    }
+
+}
+
 auto PodSandboxManagerService::RunPodSandbox(const runtime::v1::PodSandboxConfig &config,
                                              const std::string &runtimeHandler, Errors &error) -> std::string
 {
@@ -300,8 +466,13 @@ auto PodSandboxManagerService::RunPodSandbox(const runtime::v1::PodSandboxConfig
     std::string networkMode;
     std::string sandboxKey;
     std::string jsonCheckpoint;
-    std::string network_setting_json;
     runtime::v1::PodSandboxConfig copyConfig = config;
+    std::map<std::string, std::string> stdAnnos;
+    cri_container_message_t msg = { 0 };
+    std::shared_ptr<sandbox::Sandbox> sandbox;
+#ifdef ENABLE_NRI
+    Errors nriErr;
+#endif
 
     // Step 1: Parepare sandbox name, runtime and networkMode
     PrepareSandboxData(config, runtimeHandler, sandboxName, runtimeInfo, networkMode, error);
@@ -314,11 +485,17 @@ auto PodSandboxManagerService::RunPodSandbox(const runtime::v1::PodSandboxConfig
     // But pull image interface is only in CRI image service, and it can't be called in shim controller,
     // so we pull image in CRI pod service.
     const std::string &image = m_podSandboxImage;
-    if (!EnsureSandboxImageExists(image, runtimeInfo.sandboxer, error)) {
-        ERROR("Failed to pull sandbox image %s: %s", image.c_str(), error.NotEmpty() ? error.GetCMessage() : "");
-        error.Errorf("Failed to pull sandbox image %s: %s", image.c_str(), error.NotEmpty() ? error.GetCMessage() : "");
-        return response_id;
+#ifdef ENABLE_REMOTE_IMAGE
+    if (CRIHelpersV1::GetCRISandboxerImageType(runtimeInfo.sandboxer) != std::string(SANDBOX_IMAGE_TYPE_REMOTE)) {
+#endif
+        if (!EnsureSandboxImageExists(image, runtimeInfo.sandboxer, error)) {
+            ERROR("Failed to pull sandbox image %s: %s", image.c_str(), error.NotEmpty() ? error.GetCMessage() : "");
+            error.Errorf("Failed to pull sandbox image %s: %s", image.c_str(), error.NotEmpty() ? error.GetCMessage() : "");
+            return response_id;
+        }
+#ifdef ENABLE_REMOTE_IMAGE
     }
+#endif
 
     // Step 3: Prepare sandbox checkpoint
     PrepareSandboxCheckpoint(config, jsonCheckpoint, error);
@@ -332,88 +509,81 @@ auto PodSandboxManagerService::RunPodSandbox(const runtime::v1::PodSandboxConfig
         return response_id;
     }
 
-    // Step 5: Prepare sandboxKey
+    // Step 5: Prepare sandboxKey and mount ns namespace
     if (namespace_is_cni(networkMode.c_str())) {
         // cleanup sandboxKey file in DeleteSandbox
         PrepareSandboxKey(sandboxKey, error);
         if (error.NotEmpty()) {
             return response_id;
         }
+        if (prepare_network_namespace(sandboxKey.c_str(), false, 0) != 0) {
+            error.Errorf("Failed to prepare network namespace: %s", sandboxKey.c_str());
+            ERROR("Failed to prepare network namespace: %s", sandboxKey.c_str());
+            goto clean_ns;
+        }
     }
 
     // Step 6: Create sandbox instance
-    auto sandbox = sandbox::SandboxManager::GetInstance()->CreateSandbox(sandboxName, runtimeInfo, sandboxKey,
+    sandbox = sandbox::SandboxManager::GetInstance()->CreateSandbox(sandboxName, runtimeInfo, sandboxKey,
                                                                          networkMode, copyConfig, image, error);
     if (error.NotEmpty()) {
-        if (namespace_is_cni(networkMode.c_str())) {
-            (void)remove_network_namespace_file(sandboxKey.c_str());
-        }
-        return response_id;
+        goto clean_ns;
     }
 
-    // Step 7: Setup networking for the sandbox.
-    // Setup sandbox network before create sandbox since the remote create might fail for sandbox
-    SetupSandboxNetwork(sandbox, network_setting_json, error);
-    if (error.NotEmpty()) {
-        goto cleanup_sandbox;
-    }
-
-    // Step 8: Save sandbox to disk
+    // Step 7: Save sandbox metadate to disk for sandbox instance create success
     sandbox->Save(error);
     if (error.NotEmpty()) {
         ERROR("Failed to save sandbox, %s", sandboxName.c_str());
-        goto cleanup_network;
-    }
-
-    // Step 9: Call sandbox create.
-    sandbox->Create(error);
-    if (error.NotEmpty()) {
-        ERROR("Failed to create sandbox: %s", sandboxName.c_str());
-        goto cleanup_network;
-    }
-
-    // Step 10: Save network settings json to disk
-    // Update network settings before start sandbox since sandbox container will use the sandbox key
-    if (namespace_is_cni(networkMode.c_str())) {
-        Errors tmpErr;
-        sandbox->UpdateNetworkSettings(network_setting_json, tmpErr);
-        // If saving network settings failed, ignore error
-        if (tmpErr.NotEmpty()) {
-            WARN("%s", tmpErr.GetCMessage());
+        sandbox::SandboxManager::GetInstance()->DeleteSandbox(sandbox->GetId(), error);
+        if (error.NotEmpty()) {
+            WARN("Error remove sanbox: %s: %s", sandbox->GetId().c_str(), error.GetCMessage());
         }
+        goto clean_ns;
     }
 
-    // Step 11: Call sandbox start.
-    sandbox->Start(error);
+    CRIHelpers::ProtobufAnnoMapToStd(sandbox->GetSandboxConfig().annotations(), stdAnnos);
+    // Step 8: According to the annotation and network namespace mode,
+    //         determine the order of start sandbox and setup network.
+    // tips: clean sandbox and network in sub function.
+    if (CRIHelpers::SetupNetworkFirst(stdAnnos)) {
+        // Step 8.1: Setup networking for the sandbox, and then start the sandbox container.
+        SetupNetowrkAndStartPodSandbox(sandbox, sandboxName, networkMode, error);
+    } else {
+        // Step 8.2: (Default)Start the sandbox container, and then setup networking for the sandbox.
+        // why: Some kata multi-network plane plugins (such as configuring vfio device pass-through) 
+        // need to be called after the pod is already running.
+        StartPodSandboxAndSetupNetowrk(sandbox, sandboxKey, sandboxName, networkMode, error);
+    }
     if (error.NotEmpty()) {
-        ERROR("Failed to start sandbox: %s", sandboxName.c_str());
-        // If start failed, sandbox should be NotReady, we cleanup network and delete sandbox in remove
+        goto clean_ns;
+    }
+
+    msg.type = CRI_CONTAINER_MESSAGE_TYPE_STARTED;
+    mailbox_publish(MAILBOX_TOPIC_CRI_CONTAINER, &msg);
+
+#ifdef ENABLE_NRI
+    if (!NRIAdaptation::GetInstance()->RunPodSandbox(sandbox, nriErr)) {
+        ERROR("NRI RunPodSandbox failed:  %s", nriErr.GetCMessage());
+        error.Errorf("NRI RunPodSandbox failed:  %s", nriErr.GetCMessage());
         return response_id;
     }
+#endif
 
     return sandbox->GetId();
-
-cleanup_network:
-    if (namespace_is_cni(sandbox->GetNetMode().c_str())) {
-        Errors clearErr;
-        ClearCniNetwork(sandbox, clearErr);
-        if (clearErr.NotEmpty()) {
-            ERROR("Failed to clean cni network: %s", clearErr.GetCMessage());
-            return response_id;
+clean_ns:
+    if (namespace_is_cni(networkMode.c_str())) {
+        // umount netns when prepare runp failed
+        if (remove_network_namespace(sandboxKey.c_str()) != 0) {
+            SYSERROR("Failed to umount directory %s", sandboxKey.c_str());
         }
+        (void)remove_network_namespace_file(sandboxKey.c_str());
     }
-
-cleanup_sandbox:
-    sandbox::SandboxManager::GetInstance()->DeleteSandbox(sandbox->GetId(), error);
-    if (error.NotEmpty()) {
-        ERROR("Failed to delete sandbox: %s", sandbox->GetId().c_str());
-    }
-
     return response_id;
 }
 
 void PodSandboxManagerService::ClearCniNetwork(const std::shared_ptr<sandbox::Sandbox> sandbox, Errors &error)
 {
+    char real_path[PATH_MAX] = { 0 };
     std::string networkMode = sandbox->GetNetMode();
     if (!namespace_is_cni(networkMode.c_str()) || !sandbox->GetNetworkReady()) {
         return;
@@ -422,6 +592,17 @@ void PodSandboxManagerService::ClearCniNetwork(const std::shared_ptr<sandbox::Sa
     std::string sandboxKey = sandbox->GetNetNsPath();
     if (sandboxKey.size() == 0) {
         error.SetError("Failed to get network namespace path");
+        return;
+    }
+
+    if (realpath(sandboxKey.c_str(), real_path) == NULL) {
+        ERROR("Failed to get %s realpath", sandboxKey.c_str());
+    }
+
+    // If the network namespace is not mounted, the network has been cleaned up
+    // and there is no need to call the cni plugin.
+    if (strlen(real_path) != 0 && !util_detect_mounted(real_path)) {
+        ERROR("Network namespace %s not exist", real_path);
         return;
     }
 
@@ -448,17 +629,6 @@ void PodSandboxManagerService::ClearCniNetwork(const std::shared_ptr<sandbox::Sa
         SYSERROR("Failed to umount directory %s", sandboxKey.c_str());
         error.Errorf("Failed to umount directory %s", sandboxKey.c_str());
     }
-}
-
-auto PodSandboxManagerService::GetSandboxKey(const container_inspect *inspect_data) -> std::string
-{
-    if (inspect_data == nullptr || inspect_data->network_settings == nullptr ||
-        inspect_data->network_settings->sandbox_key == nullptr) {
-        ERROR("Inspect data does not have network settings");
-        return std::string("");
-    }
-
-    return std::string(inspect_data->network_settings->sandbox_key);
 }
 
 auto PodSandboxManagerService::GetContainerListResponse(const std::string &readSandboxID,
@@ -495,7 +665,7 @@ auto PodSandboxManagerService::GetContainerListResponse(const std::string &readS
     if (CRIHelpers::FiltersAddLabel(list_request->filters, CRIHelpers::Constants::SANDBOX_ID_LABEL_KEY,
                                     readSandboxID) != 0) {
         std::string tmp_errmsg = "Failed to add label in sandbox" + readSandboxID;
-        ERROR(tmp_errmsg.c_str());
+        ERROR("%s", tmp_errmsg.c_str());
         errors.push_back(tmp_errmsg);
         return nullptr;
     }
@@ -510,7 +680,7 @@ auto PodSandboxManagerService::GetContainerListResponse(const std::string &readS
     }
     if (ret != 0) {
         if (list_response != nullptr && list_response->errmsg != nullptr) {
-            ERROR(list_response->errmsg);
+            ERROR("%s", list_response->errmsg);
             errors.push_back(list_response->errmsg);
         } else {
             ERROR("Failed to call list container callback");
@@ -546,21 +716,6 @@ auto PodSandboxManagerService::StopAllContainersInSandbox(const std::string &rea
     }
 
     return ret;
-}
-
-auto PodSandboxManagerService::GetNetworkReady(const std::string &podSandboxID, Errors &error) -> bool
-{
-    std::lock_guard<std::mutex> lockGuard(m_networkReadyLock);
-
-    bool ready { false };
-    auto iter = m_networkReady.find(podSandboxID);
-    if (iter != m_networkReady.end()) {
-        ready = iter->second;
-    } else {
-        error.Errorf("Do not find network: %s", podSandboxID.c_str());
-    }
-
-    return ready;
 }
 
 void PodSandboxManagerService::StopPodSandbox(const std::string &podSandboxID, Errors &error)
@@ -601,7 +756,15 @@ void PodSandboxManagerService::StopPodSandbox(const std::string &podSandboxID, E
         return;
     }
 
-    sandbox->Stop(sandbox::DEFAULT_STOP_TIMEOUT, error);
+    if (!sandbox->Stop(sandbox::DEFAULT_STOP_TIMEOUT, error)) {
+        return;
+    }
+#ifdef ENABLE_NRI
+    Errors nriStopPodErr;
+    if (!NRIAdaptation::GetInstance()->StopPodSandbox(sandbox, nriStopPodErr)) {
+        ERROR("NRI sandbox stop notification failed  %s", nriStopPodErr.GetCMessage());
+    }
+#endif
 }
 
 void PodSandboxManagerService::RemoveAllContainersInSandbox(const std::string &readSandboxID,
@@ -625,20 +788,13 @@ void PodSandboxManagerService::RemoveAllContainersInSandbox(const std::string &r
     }
 }
 
-void PodSandboxManagerService::ClearNetworkReady(const std::string &podSandboxID)
-{
-    std::lock_guard<std::mutex> lockGuard(m_networkReadyLock);
-
-    auto iter = m_networkReady.find(podSandboxID);
-    if (iter != m_networkReady.end()) {
-        m_networkReady.erase(iter);
-    }
-}
-
 void PodSandboxManagerService::RemovePodSandbox(const std::string &podSandboxID, Errors &error)
 {
     std::vector<std::string> errors;
     std::string realSandboxID;
+#ifdef ENABLE_NRI
+    Errors nriErr;
+#endif
 
     if (m_cb == nullptr || m_cb->container.remove == nullptr) {
         ERROR("Unimplemented callback");
@@ -700,33 +856,18 @@ void PodSandboxManagerService::RemovePodSandbox(const std::string &podSandboxID,
         ERROR("Failed to delete sandbox %s: %s", podSandboxID.c_str(), error.GetCMessage());
     }
 
-}
-
-auto PodSandboxManagerService::SharesHostNetwork(const container_inspect *inspect) -> runtime::v1::NamespaceMode
-{
-    if (inspect != nullptr && inspect->host_config != nullptr && (inspect->host_config->network_mode != nullptr) &&
-        std::string(inspect->host_config->network_mode) == CRI::Constants::namespaceModeHost) {
-        return runtime::v1::NamespaceMode::NODE;
+    if (error.Empty()) {
+        cri_container_message_t msg = { 0 };
+        msg.container_id = sandbox->GetId().c_str();
+        msg.sandbox_id = sandbox->GetId().c_str();
+        msg.type = CRI_CONTAINER_MESSAGE_TYPE_DELETED;
+        mailbox_publish(MAILBOX_TOPIC_CRI_CONTAINER, &msg);
     }
-    return runtime::v1::NamespaceMode::POD;
-}
-
-auto PodSandboxManagerService::SharesHostPid(const container_inspect *inspect) -> runtime::v1::NamespaceMode
-{
-    if (inspect != nullptr && inspect->host_config != nullptr && (inspect->host_config->pid_mode != nullptr) &&
-        std::string(inspect->host_config->pid_mode) == CRI::Constants::namespaceModeHost) {
-        return runtime::v1::NamespaceMode::NODE;
+#ifdef ENABLE_NRI
+    if (!NRIAdaptation::GetInstance()->RemovePodSandbox(sandbox, nriErr)) {
+        ERROR("NRI RemovePodSandbox failed:  %s", nriErr.GetCMessage());
     }
-    return runtime::v1::NamespaceMode::CONTAINER;
-}
-
-auto PodSandboxManagerService::SharesHostIpc(const container_inspect *inspect) -> runtime::v1::NamespaceMode
-{
-    if (inspect != nullptr && inspect->host_config != nullptr && (inspect->host_config->ipc_mode != nullptr) &&
-        std::string(inspect->host_config->ipc_mode) == CRI::Constants::namespaceModeHost) {
-        return runtime::v1::NamespaceMode::NODE;
-    }
-    return runtime::v1::NamespaceMode::POD;
+#endif
 }
 
 void PodSandboxManagerService::GetIPs(std::shared_ptr<sandbox::Sandbox> sandbox, std::vector<std::string> &ips)
@@ -800,10 +941,31 @@ void PodSandboxManagerService::SetSandboxStatusNetwork(std::shared_ptr<sandbox::
     }
 }
 
-std::unique_ptr<runtime::v1::PodSandboxStatus>
-PodSandboxManagerService::PodSandboxStatus(const std::string &podSandboxID, Errors &error)
+void PodSandboxManagerService::GetContainerStatuses(const std::string &podSandboxID,
+                                                    std::vector<std::unique_ptr<runtime::v1::ContainerStatus>> &containerStatuses,
+                                                    std::vector<std::string> &errors)
 {
-    std::unique_ptr<runtime::v1::PodSandboxStatus> podStatus(new runtime::v1::PodSandboxStatus);
+    auto list_response_wrapper = GetContainerListResponse(podSandboxID, errors);
+    if (list_response_wrapper == nullptr) {
+        return;
+    }
+
+    auto list_response = list_response_wrapper->get();
+    // Remove all containers in the sandbox.
+    for (size_t i = 0; i < list_response->containers_len; i++) {
+        Errors stError;
+        containerStatuses.push_back(CRIHelpersV1::GetContainerStatus(m_cb, list_response->containers[i]->id, stError));
+        if (stError.NotEmpty()) {
+            ERROR("Error get container status: %s: %s", list_response->containers[i]->id, stError.GetCMessage());
+            errors.push_back(stError.GetMessage());
+        }
+    }
+}
+
+std::unique_ptr<runtime::v1::PodSandboxStatus> PodSandboxManagerService::GetPodSandboxStatus(
+    const std::string &podSandboxID, Errors &error)
+{
+    std::unique_ptr<runtime::v1::PodSandboxStatus> podStatus(new (std::nothrow) runtime::v1::PodSandboxStatus);
     if (podStatus == nullptr) {
         ERROR("Out of memory");
         error.SetError("Out of memory");
@@ -829,6 +991,51 @@ PodSandboxManagerService::PodSandboxStatus(const std::string &podSandboxID, Erro
     // get default network status
     SetSandboxStatusNetwork(sandbox, podStatus);
     return podStatus;
+}
+
+void PodSandboxManagerService::PodSandboxStatus(const std::string &podSandboxID,
+                                                runtime::v1::PodSandboxStatusResponse *reply, Errors &error)
+{
+    if (reply == nullptr) {
+        ERROR("Invalid NULL reply");
+        error.SetError("Invalid NULL reply");
+        return;
+    }
+
+
+    auto podStatus = GetPodSandboxStatus(podSandboxID, error);
+    if (error.NotEmpty()) {
+        ERROR("Failed to get pod sandbox status: %s", error.GetCMessage());
+        return;
+    }
+
+    auto sandbox = sandbox::SandboxManager::GetInstance()->GetSandbox(podSandboxID);
+    if (sandbox == nullptr) {
+        ERROR("Failed to find sandbox id %s", podSandboxID.c_str());
+        error.Errorf("Failed to find sandbox id %s", podSandboxID.c_str());
+        return;
+    }
+
+    *(reply->mutable_status()) = *podStatus;
+
+
+    if (!m_enablePodEvents) {
+        return;
+    }
+
+    std::vector<std::unique_ptr<runtime::v1::ContainerStatus>> containerStatuses;
+    std::vector<std::string> errors;
+    GetContainerStatuses(sandbox->GetId(), containerStatuses, errors);
+    if (errors.size() != 0) {
+        error.SetAggregate(errors);
+        return;
+    }
+
+    for (auto &containerStatus : containerStatuses) {
+        *(reply->add_containers_statuses()) = *containerStatus;
+    }
+    reply->set_timestamp(util_get_now_time_nanos());
+    return;
 }
 
 void PodSandboxManagerService::ListPodSandbox(const runtime::v1::PodSandboxFilter &filter,
@@ -872,18 +1079,7 @@ void PodSandboxManagerService::GetPodSandboxCgroupMetrics(const std::string &cgr
         return;
     }
 
-    auto cgroupVersion = common_get_cgroup_version();
-    if (cgroupVersion < 0) {
-        error.Errorf("Invalid cgroup version");
-        return;
-    }
-
-    if (cgroupVersion == CGROUP_VERSION_1) {
-        nret = common_get_cgroup_v1_metrics(cgroupParent.c_str(), &cgroupMetrics);
-    } else {
-        // todo: get cgroup v2 metrics
-    }
-
+    nret = common_get_cgroup_metrics(cgroupParent.c_str(), &cgroupMetrics);
     if (nret != 0) {
         error.Errorf("Failed to get cgroup metrics");
     }
@@ -955,7 +1151,7 @@ void PodSandboxManagerService::GetPodSandboxNetworkMetrics(const std::string &ne
 void PodSandboxManagerService::PackagePodSandboxStatsAttributes(
     const std::string &id, std::unique_ptr<runtime::v1::PodSandboxStats> &podStatsPtr, Errors &error)
 {
-    auto status = PodSandboxStatus(id, error);
+    auto status = GetPodSandboxStatus(id, error);
     if (error.NotEmpty()) {
         return;
     }
@@ -1024,6 +1220,7 @@ void PodSandboxManagerService::PodSandboxStatsToGRPC(const std::string &id, cons
                                                      const std::vector<Network::NetworkInterfaceStats> &netMetrics,
                                                      const std::unique_ptr<ContainerManagerService> &containerManager,
                                                      std::unique_ptr<runtime::v1::PodSandboxStats> &podStats,
+                                                     sandbox::StatsInfo &oldStatsRec,
                                                      Errors &error)
 {
     std::unique_ptr<runtime::v1::PodSandboxStats> podStatsPtr(
@@ -1044,8 +1241,13 @@ void PodSandboxManagerService::PodSandboxStatsToGRPC(const std::string &id, cons
     auto cpu = podStatsPtr->mutable_linux()->mutable_cpu();
     cpu->set_timestamp(timestamp);
     cpu->mutable_usage_core_nano_seconds()->set_value(cgroupMetrics.cgcpu_metrics.cpu_use_nanos);
-    // todo
-    // cpu->mutable_usage_nano_cores()->set_value(getNanoCores());
+    if (oldStatsRec.cpuUseNanos != 0 && timestamp > oldStatsRec.timestamp &&
+        cgroupMetrics.cgcpu_metrics.cpu_use_nanos > oldStatsRec.cpuUseNanos) {
+        uint64_t usage = cgroupMetrics.cgcpu_metrics.cpu_use_nanos - oldStatsRec.cpuUseNanos;
+        uint64_t nanoSeconds = timestamp - oldStatsRec.timestamp;
+        uint64_t usage_nano_cores = (uint64_t)(((double)usage / (double)nanoSeconds) * (double)Time_Second);
+        cpu->mutable_usage_nano_cores()->set_value(usage_nano_cores);
+    }
 
     // Memory
     auto memory = podStatsPtr->mutable_linux()->mutable_memory();
@@ -1093,7 +1295,7 @@ void PodSandboxManagerService::PodSandboxStatsToGRPC(const std::string &id, cons
         return;
     }
 
-    podStats = move(podStatsPtr);
+    podStats = std::move(podStatsPtr);
     return;
 }
 
@@ -1102,7 +1304,7 @@ auto PodSandboxManagerService::PodSandboxStats(const std::string &podSandboxID,
                                                Errors &error) -> std::unique_ptr<runtime::v1::PodSandboxStats>
 {
     Errors tmpErr;
-    cgroup_metrics_t cgroupMetrics { 0 };
+    cgroup_metrics_t cgroupMetrics {{ 0 }};
     std::vector<Network::NetworkInterfaceStats> netMetrics;
     std::map<std::string, std::string> annotations;
     std::unique_ptr<runtime::v1::PodSandboxStats> podStats { nullptr };
@@ -1114,9 +1316,10 @@ auto PodSandboxManagerService::PodSandboxStats(const std::string &podSandboxID,
         return nullptr;
     }
     auto &config = sandbox->GetSandboxConfig();
+    auto oldStatsRec = sandbox->GetStatsInfo();
 
-    auto status = PodSandboxStatus(sandbox->GetId(), tmpErr);
-    if (error.NotEmpty()) {
+    auto status = GetPodSandboxStatus(sandbox->GetId(), tmpErr);
+    if (tmpErr.NotEmpty()) {
         ERROR("Failed to get podsandbox %s status: %s", sandbox->GetId().c_str(), tmpErr.GetCMessage());
         error.Errorf("Failed to get podsandbox %s status", sandbox->GetId().c_str());
         return nullptr;
@@ -1136,12 +1339,16 @@ auto PodSandboxManagerService::PodSandboxStats(const std::string &podSandboxID,
         tmpErr.Clear();
     }
 
-    PodSandboxStatsToGRPC(sandbox->GetId(), cgroupMetrics, netMetrics, containerManager, podStats, tmpErr);
+    PodSandboxStatsToGRPC(sandbox->GetId(), cgroupMetrics, netMetrics, containerManager, podStats, oldStatsRec, tmpErr);
     if (tmpErr.NotEmpty()) {
         ERROR("Failed to set PodSandboxStats: %s", tmpErr.GetCMessage());
         error.Errorf("Failed to set PodSandboxStats");
         return nullptr;
     }
+
+    // update stats info that sandbox recorded
+    sandbox::StatsInfo newStatsRec { podStats->linux().cpu().timestamp(), podStats->linux().cpu().usage_core_nano_seconds().value() };
+    sandbox->UpdateStatsInfo(newStatsRec);
 
     return podStats;
 }
@@ -1238,7 +1445,7 @@ void PodSandboxManagerService::ListPodSandboxStats(const runtime::v1::PodSandbox
             continue;
         }
 
-        podsStats.push_back(move(podStats));
+        podsStats.push_back(std::move(podStats));
     }
 }
 

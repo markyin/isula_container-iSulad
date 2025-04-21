@@ -1241,6 +1241,8 @@ private:
                                                     util_strdup_s("none");
         response->container_summary[index]->command = !in.command().empty() ? util_strdup_s(in.command().c_str()) :
                                                       util_strdup_s("-");
+        response->container_summary[index]->ports = !in.ports().empty() ? util_strdup_s(in.ports().c_str()) :
+                                                      nullptr;
         const char *starttime = !in.startat().empty() ? in.startat().c_str() : "-";
         response->container_summary[index]->startat = util_strdup_s(starttime);
 
@@ -1683,7 +1685,6 @@ public:
         if (request->target_file != nullptr) {
             grequest->set_restore_archive(request->target_file);
         }
-
         if (request->container_spec_json != nullptr) {
             grequest->set_customconfig(request->container_spec_json);
         }
@@ -1704,10 +1705,12 @@ public:
 
     auto check_parameter(const RestoreRequest &req) -> int override
     {
+        int nret = -1;
+
         if (req.customconfig().empty()) {
             COMMAND_ERROR("log init failed");
             ERROR("Missing customconfig in the request");
-            return -1;
+            return nret;
         }
         return 0;
     }

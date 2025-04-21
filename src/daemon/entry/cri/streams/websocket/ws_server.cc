@@ -193,7 +193,10 @@ void WebsocketServer::CloseWsSession(int socketID)
             close(session->pipes.at(1));
             session->pipes.at(1) = -1;
         }
-        (void)sem_wait(session->syncCloseSem);
+
+        while(sem_wait(session->syncCloseSem) == -1 && errno == EINTR) {
+            continue;
+        }
         (void)sem_destroy(session->syncCloseSem);
         delete session->syncCloseSem;
         session->syncCloseSem = nullptr;
@@ -551,6 +554,8 @@ void WebsocketServer::ServiceWorkThread(int threadid)
 
     while (n >= 0 && m_forceExit == 0) {
         n = lws_service(m_context, 0);
+        // sleep some time to prevent the CPU from being occupied all the time
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 }
 
