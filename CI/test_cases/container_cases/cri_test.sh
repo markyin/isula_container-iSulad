@@ -28,24 +28,98 @@ function do_pre()
 {
   sed -i "s#seccomp_localhost_ref#${data_path}/seccomp_localhost.json#g" ${data_path}/container-config-seccomp-localhost.json
 
-  cp /etc/isulad/daemon.json /etc/isulad/daemon.bak
-  sed -i "s#\"pod-sandbox-image\": \"\"#\"pod-sandbox-image\": \"mirrorgooglecontainers/pause-amd64:3.0\"#g" /etc/isulad/daemon.json
-
-  check_valgrind_log
-  start_isulad_with_valgrind
-
-  isula load -i ${pause_img_path}/pause.tar
-  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to load pause" && return ${FAILURE}
-
+  init_cri_conf $1 "without_valgrind"
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to init cri conf: ${1}" && return ${FAILURE}
+  
   isula pull busybox
   [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to pull busybox" && return ${FAILURE}
+
+  return 0
 }
 
 function do_post()
 {
-    cp -f /etc/isulad/daemon.bak /etc/isulad/daemon.json
-    check_valgrind_log
-    start_isulad_with_valgrind
+    local ret=0
+    restore_cri_conf "without_valgrind"
+    [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to restore cri conf" && ((ret++))
+    return $ret
+}
+
+function test_cri_info()
+{
+  local ret=0
+  local image="busybox"
+  local test="cri info test => (${FUNCNAME[@]})"
+
+  msg_info "${test} starting..."
+
+  crictl info
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to get cri info" && ((ret++))
+
+  msg_info "${test} finished with return ${ret}..."
+  return ${ret}
+}
+
+function test_cri_list()
+{
+  local ret=0
+  local image="busybox"
+  local test="cri list test => (${FUNCNAME[@]})"
+
+  msg_info "${test} starting..."
+
+  sid=$(crictl runp ${data_path}/sandbox-config.json)
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to run sandbox" && ((ret++))
+
+  cid=$(crictl create $sid ${data_path}/container-config.json ${data_path}/sandbox-config.json)
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to create container" && ((ret++))
+
+  crictl start $cid
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to start container" && ((ret++))
+
+  crictl pods | grep "^${sid:0:5}"
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to list cri pod" && ((ret++))
+
+  crictl ps -a | grep "^${cid:0:5}"
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to list cri container" && ((ret++))
+
+  stop_isulad_without_valgrind
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - stop isulad failed" && ((ret++))
+
+  start_isulad_without_valgrind
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - stop isulad failed" && ((ret++))
+
+  crictl ps -a | grep "^${cid:0:5}"
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to list cri container after restart" && ((ret++))
+
+  crictl pods | grep "^${sid:0:5}"
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to list cri pod after restart" && ((ret++))
+
+  crictl rmp -f $(crictl pods -q)
+
+  msg_info "${test} finished with return ${ret}..."
+  return ${ret}
+}
+
+function test_cri_images()
+{
+  local ret=0
+  local image="busybox"
+  local test="cri images test => (${FUNCNAME[@]})"
+
+  msg_info "${test} starting..."
+
+  crictl pull $image
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to pull image" && ((ret++))
+
+  crictl images | grep $image
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to list cri images" && ((ret++))
+
+  crictl rmi $image
+  [[ $? -ne 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - failed to remove image" && ((ret++))
+
+  msg_info "${test} finished with return ${ret}..."
+  return ${ret}
 }
 
 function test_cri_seccomp()
@@ -82,7 +156,7 @@ function test_cri_seccomp()
     [[ $? -eq 0 ]] && msg_err "${FUNCNAME[0]}:${LINENO} - chmod should fail as it's blocked by seccomp" && ((ret++))
   fi
 
-  isula rm -f `isula ps -a -q`
+  crictl rmp -f $(crictl pods -q)
 
   msg_info "${test} finished with return ${ret}..."
   return ${ret}
@@ -90,13 +164,23 @@ function test_cri_seccomp()
 
 declare -i ans=0
 
-do_pre
+for version in ${CRI_LIST[@]};
+do
+    test="test_cri_test_fun, use cri version => (${version})"
+    msg_info "${test} starting..."
 
-test_cri_seccomp "default" || ((ans++))
-test_cri_seccomp "unconfined" || ((ans++))
-test_cri_seccomp "localhost" || ((ans++))
+    do_pre $version || ((ans++))
 
-do_post
+    test_cri_seccomp "default" || ((ans++))
+    test_cri_seccomp "unconfined" || ((ans++))
+    test_cri_seccomp "localhost" || ((ans++))
+    test_cri_info || ((ans++))
+    test_cri_list || ((ans++))
+    test_cri_images || ((ans++))
+
+    do_post || ((ans++))
+    msg_info "${test} finished with return ${ans}..."
+done
 
 show_result ${ans} "${curr_path}/${0}"
 

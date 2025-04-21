@@ -44,7 +44,6 @@ std::string MakeSandboxName(const runtime::v1::PodSandboxMetadata &metadata)
     return sname;
 }
 
-
 std::string MakeContainerNameByMetadata(const runtime::v1::PodSandboxMetadata &sbMetadata, const runtime::v1::ContainerMetadata &cMetadata)
 {
     std::string sname;

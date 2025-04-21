@@ -60,7 +60,6 @@ auto ContainerStatusToRuntime(Container_Status status) -> runtime::v1::Container
     }
 }
 
-
 void UpdateCreateConfig(container_config *createConfig, host_config *hc,
                         const runtime::v1::ContainerConfig &config, const std::string &podSandboxID,
                         Errors &error)
@@ -181,24 +180,6 @@ auto GenerateEnvList(const ::google::protobuf::RepeatedPtrField<::runtime::v1::K
     });
     return vect;
 }
-
-// auto ValidateCheckpointKey(const std::string &key, Errors &error) -> bool
-// {
-//     const std::string PATTERN { "^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$" };
-
-//     if (key.empty()) {
-//         goto err_out;
-//     }
-
-//     if (key.size() <= CRIHelpers::Constants::MAX_CHECKPOINT_KEY_LEN &&
-//         util_reg_match(PATTERN.c_str(), key.c_str()) == 0) {
-//         return true;
-//     }
-
-// err_out:
-//     error.Errorf("invalid key: %s", key.c_str());
-//     return false;
-// }
 
 auto ToIsuladContainerStatus(const runtime::v1::ContainerStateValue &state) -> std::string
 {
@@ -345,6 +326,7 @@ void AddSecurityOptsToHostConfig(std::vector<std::string> &securityOpts, host_co
     }
 
 }
+
 #ifdef ENABLE_SANDBOXER
 static defs_map_string_object_sandboxer_element *GetCRISandboxer(
     const std::string &runtime, struct service_arguments *args)

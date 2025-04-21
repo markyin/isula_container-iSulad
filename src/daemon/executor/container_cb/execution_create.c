@@ -70,7 +70,7 @@
 #include "nri_spec.h"
 #endif
 
-// #ifdef ENABLE_CRI_API_V1
+#ifdef ENABLE_CRI_API_V1
 static bool validate_sandbox_info(const container_sandbox_info *sandbox)
 {
     bool valid = (sandbox->sandboxer != NULL && sandbox->id != NULL &&
@@ -78,7 +78,7 @@ static bool validate_sandbox_info(const container_sandbox_info *sandbox)
                   sandbox->hosts_path != NULL && sandbox->resolv_conf_path != NULL);
     return valid;
 }
-// #endif
+#endif
 
 static int create_request_check(const container_create_request *request)
 {
@@ -1504,6 +1504,14 @@ int container_create_cb(const container_create_request *request, container_creat
     skip_id_name_manage = is_sandbox_container(request->sandbox);
     skip_sandbox_key_manage = (is_sandbox_container(request->sandbox) && namespace_is_cni(host_spec->network_mode));
 // #endif
+
+#ifdef ENABLE_NRI
+    if (request->adjust != NULL && nri_adjust_host_spec(request->adjust, host_spec) != 0) {
+        ERROR("Failed to adjust host spec");
+        cc = ISULAD_ERR_INPUT;
+        goto clean_container_root_dir;
+    }
+#endif
 
 #ifdef ENABLE_NRI
     if (request->adjust != NULL && nri_adjust_host_spec(request->adjust, host_spec) != 0) {

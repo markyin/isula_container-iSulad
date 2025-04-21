@@ -1445,7 +1445,6 @@ int rt_isula_rm(const char *id, const char *runtime, const rt_rm_params_t *param
     return 0;
 }
 
-
 static char *try_generate_random_id()
 {
     char *id = NULL;

@@ -54,8 +54,6 @@ void GenerateMountBindings(const google::protobuf::RepeatedPtrField<runtime::v1:
 auto GenerateEnvList(const ::google::protobuf::RepeatedPtrField<::runtime::v1::KeyValue> &envs)
 -> std::vector<std::string>;
 
-// auto ValidateCheckpointKey(const std::string &key, Errors &error) -> bool;
-
 auto ToIsuladContainerStatus(const runtime::v1::ContainerStateValue &state) -> std::string;
 
 auto GetSeccompSecurityOpts(const bool hasSeccomp, const ::runtime::v1::SecurityProfile &seccomp,
@@ -70,9 +68,6 @@ auto GetSecurityOpts(const commonSecurityContext &context, const char &separator
 -> std::vector<std::string>;
 
 void AddSecurityOptsToHostConfig(std::vector<std::string> &securityOpts, host_config *hostconfig, Errors &error);
-
-// void GetContainerSandboxID(const std::string &containerID, std::string &realContainerID, std::string &sandboxID,
-//                            Errors &error);
 
 std::string CRISandboxerConvert(const std::string &runtime);
 

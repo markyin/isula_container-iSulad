@@ -29,7 +29,6 @@ std::string MakeContainerNameByMetadata(const runtime::v1::PodSandboxMetadata &s
 std::string MakeContainerName(const runtime::v1::PodSandboxConfig &s,
                               const runtime::v1::ContainerConfig &c);
 
-
 void ParseContainerName(const google::protobuf::Map<std::string, std::string> &annotations,
                         runtime::v1::ContainerMetadata *metadata, Errors &err);
 } // namespace CRINamingV1

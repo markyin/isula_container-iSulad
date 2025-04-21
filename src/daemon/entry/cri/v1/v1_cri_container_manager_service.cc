@@ -42,7 +42,6 @@
 #endif
 
 namespace CRIV1 {
-
 auto ContainerManagerService::PackCreateContainerHostConfigDevices(
     const runtime::v1::ContainerConfig &containerConfig, host_config *hostconfig, Errors &error) -> int
 {

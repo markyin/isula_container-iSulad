@@ -24,7 +24,8 @@
         "overlay2.override_kernel_check=true"
     ],
     "registry-mirrors": [
-        "docker.io"
+        "https://docker.chenby.cn",
+         "https://hub.oepkgs.net"
     ],
     "insecure-registries": [
     ],

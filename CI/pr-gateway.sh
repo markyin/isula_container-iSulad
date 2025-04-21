@@ -22,7 +22,7 @@ sed -i "s#http://repo.openeuler.org#https://repo.huaweicloud.com/openeuler#g" /e
 
 dnf update -y
 
-dnf install -y docbook2X doxygen gtest-devel gmock-devel diffutils cmake gcc-c++ yajl-devel patch make libtool libevent-devel libevhtp-devel grpc grpc-plugins grpc-devel protobuf-devel libcurl libcurl-devel sqlite-devel libarchive-devel device-mapper-devel http-parser-devel libseccomp-devel libcap-devel libselinux-devel libwebsockets libwebsockets-devel systemd-devel git chrpath ncurses-devel
+dnf install -y docbook2X doxygen gtest-devel gmock-devel diffutils cmake gcc-c++ yajl-devel patch make libtool libevent-devel libevhtp-devel grpc grpc-plugins grpc-devel protobuf-devel libcurl libcurl-devel sqlite-devel libarchive-devel device-mapper-devel libseccomp-devel libcap-devel libselinux-devel libwebsockets libwebsockets-devel systemd-devel git chrpath ncurses-devel
 if [ $? -ne 0 ]; then
     echo "install dependences failed"
     exit 1
@@ -33,18 +33,6 @@ pip3 install meson ninja
 
 cd ~
 
-rm -rf lxc
-git clone https://gitee.com/src-openeuler/lxc.git
-pushd lxc
-rm -rf lxc-5.0.2
-./apply-patches || exit 1
-pushd lxc-5.0.2
-mkdir -p build
-meson setup -Dtests=true -Dprefix=/usr build || exit 1
-meson install -C build || exit 1
-popd
-popd
-
 ldconfig
 rm -rf lcr
 git clone https://gitee.com/openeuler/lcr.git
@@ -54,7 +42,7 @@ rm -rf build
 mkdir build
 pushd build
 # disable lcr first
-cmake -DDEBUG=ON -DCMAKE_SKIP_RPATH=TRUE -DENABLE_LIBLCR=OFF ../ || exit 1
+cmake -DDEBUG=ON -DCMAKE_SKIP_RPATH=TRUE -DENABLE_LIBLCR=OFF -DENABLE_UT=ON ../ || exit 1
 make -j $(nproc) || exit 1
 make install
 popd
