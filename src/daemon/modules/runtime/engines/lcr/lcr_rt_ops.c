@@ -942,6 +942,17 @@ out:
     return ret;
 }
 
+int rt_lcr_read_pid_ppid_info(const char *name, const char *runtime, const rt_read_pid_ppid_info_params_t *params,
+                              pid_ppid_info_t *pid_info)
+{
+    return util_read_pid_ppid_info(params->pid, pid_info);
+}
+
+int rt_lcr_detect_process(const char *name, const char *runtime, const rt_detect_process_params_t *params)
+{
+    return util_process_alive(params->pid, params->start_time) ? 0 : -1;
+}
+
 int rt_lcr_checkpoint(const char *id, const char *runtime, const rt_checkpoint_params_t *params)
 {
     ERROR("rt_lcr_checkpoint not impl");

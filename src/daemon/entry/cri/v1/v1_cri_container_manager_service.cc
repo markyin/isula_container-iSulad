@@ -24,6 +24,8 @@
 #include "utils.h"
 #include "utils_verify.h"
 #include "errors.h"
+#include "isula_libutils/log.h"
+#include "isula_libutils/container_stop_request.h"
 #include "v1_naming.h"
 #include "path.h"
 #include "checkpoint_common.h"
@@ -40,33 +42,6 @@
 #endif
 
 namespace CRIV1 {
-auto ContainerManagerService::GetContainerOrSandboxRuntime(const std::string &realID, Errors &error) -> std::string
-{
-    std::string runtime;
-    if (m_cb == nullptr || m_cb->container.get_runtime == nullptr) {
-        error.SetError("Unimplemented callback");
-        return runtime;
-    }
-    container_get_runtime_response *response { nullptr };
-
-    if (m_cb->container.get_runtime(realID.c_str(), &response) != 0) {
-        if (response != nullptr && response->errmsg != nullptr) {
-            error.SetError(response->errmsg);
-        } else {
-            error.SetError("Failed to call get id callback");
-        }
-        goto cleanup;
-    }
-
-    if (response->runtime != nullptr) {
-        runtime = response->runtime;
-    }
-
-cleanup:
-    free_container_get_runtime_response(response);
-    return runtime;
-}
-
 auto ContainerManagerService::PackCreateContainerHostConfigDevices(
     const runtime::v1::ContainerConfig &containerConfig, host_config *hostconfig, Errors &error) -> int
 {
@@ -405,6 +380,11 @@ auto ContainerManagerService::GenerateSandboxInfo(
     }
 
     sandbox_info->sandboxer = util_strdup_s(sandbox.GetSandboxer().c_str());
+#ifdef ENABLE_REMOTE_IMAGE
+    sandbox_info->image_type = util_strdup_s(
+        CRIHelpersV1::GetCRISandboxerImageType(sandbox.GetSandboxer()).c_str()
+    );
+#endif
     sandbox_info->id = util_strdup_s(sandbox.GetId().c_str());
     sandbox_info->pid = sandbox.GetPid();
     sandbox_info->task_address = util_strdup_s(sandbox.GetTaskAddress().c_str());
@@ -677,8 +657,7 @@ ContainerManagerService::GenerateCreateContainerRequestRestore(const std::string
     }
     
     return request_wrapper->move();
-}                                                        
-
+}
 container_create_request *
 ContainerManagerService::GenerateCreateContainerRequest(sandbox::Sandbox &sandbox,
                                                         const runtime::v1::ContainerConfig &containerConfig,
@@ -695,7 +674,6 @@ ContainerManagerService::GenerateCreateContainerRequest(sandbox::Sandbox &sandbo
         error.SetError("Out of memory");
         return nullptr;
     }
-
     std::string cname = CRINamingV1::MakeContainerName(podSandboxConfig, containerConfig);
     request->id = util_strdup_s(cname.c_str());
 
@@ -788,11 +766,16 @@ std::string ContainerManagerService::CreateContainer(const std::string &podSandb
          */
         DEBUG("%s is a file. Assuming it is a checkpoint archive", containerConfig.image().image().c_str());
         request = GenerateCreateContainerRequestRestore(podSandboxID, containerConfig, podSandboxConfig, error);
+        if (error.NotEmpty()) {
+            error.SetError("Failed to generate create container request");
+            goto cleanup;
+        }
         if (request == nullptr) {
             ERROR("Failed to generate restore request: %s for creating container", podSandboxID.c_str());
             error.Errorf("Failed to generate restore request: %s for creating container", podSandboxID.c_str());
             return response_id;
         }
+        
     } else {
         sandbox = sandbox::SandboxManager::GetInstance()->GetSandbox(podSandboxID);
         if (sandbox == nullptr) {
@@ -801,24 +784,31 @@ std::string ContainerManagerService::CreateContainer(const std::string &podSandb
             return response_id;
         }
 
+        // verify whether the sandbox is ready
+        if (!sandbox->IsReady()) {
+            error.Errorf("Failed to generate sandbox_info because the sandbox %s is not ready", sandbox->GetId().c_str());
+            return response_id;
+        }
+
+#ifdef ENABLE_NRI
+        Errors nriErr;
+        nri_container_adjustment *adjust = NULL;
+        if (!NRIAdaptation::GetInstance()->CreateContainer(sandbox, response_id, containerConfig, &adjust, nriErr)) {
+            ERROR("Failed to get NRI adjustment for container: %s", nriErr.GetCMessage());
+            NRIAdaptation::GetInstance()->UndoCreateContainer(sandbox, response_id, nriErr);
+            return response_id;
+        }
+#endif
+
         request = GenerateCreateContainerRequest(*sandbox, containerConfig, podSandboxConfig, error);
+        if (error.NotEmpty()) {
+            error.SetError("Failed to generate create container request");
+            goto cleanup;
+        }
+
     }
     request_wrapper = makeUniquePtrCStructWrapper<container_create_request>(request, free_container_create_request);
 
-#ifdef ENABLE_NRI
-    Errors nriErr;
-    nri_container_adjustment *adjust = NULL;
-    if (!NRIAdaptation::GetInstance()->CreateContainer(sandbox, response_id, containerConfig, &adjust, nriErr)) {
-        ERROR("Failed to get NRI adjustment for container: %s", nriErr.GetCMessage());
-        NRIAdaptation::GetInstance()->UndoCreateContainer(sandbox, response_id, nriErr);
-        return response_id;
-    }
-#endif
-
-    if (error.NotEmpty()) {
-        error.SetError("Failed to generate create container request");
-        goto cleanup;
-    }
 #ifdef ENABLE_NRI
     request->adjust = adjust;
 #endif
@@ -915,11 +905,25 @@ cleanup:
 
 void ContainerManagerService::StopContainer(const std::string &containerID, int64_t timeout, Errors &error)
 {
+#ifdef ENABLE_NRI
+    Errors nriErr;
+#endif
     CRIHelpers::StopContainer(m_cb, containerID, timeout, error);
+#ifdef ENABLE_NRI
+    if (!NRIAdaptation::GetInstance()->StopContainer(containerID, nriErr)) {
+        ERROR("NRI StopContainer notification failed: %s", nriErr.GetCMessage());
+    }
+#endif
 }
 
 void ContainerManagerService::RemoveContainer(const std::string &containerID, Errors &error)
 {
+#ifdef ENABLE_NRI
+    Errors nriErr;
+    if (!NRIAdaptation::GetInstance()->RemoveContainer(containerID, nriErr)) {
+        ERROR("NRI RemoveContainer notification failed: %s", nriErr.GetCMessage());
+    }
+#endif
     CRIHelpers::RemoveContainer(m_cb, containerID, error);
     if (error.NotEmpty()) {
         WARN("Failed to remove container %s", containerID.c_str());
@@ -1388,20 +1392,35 @@ void ContainerManagerService::CheckpointContainer(const std::string &containerID
         return;
     }
     request = checkpoint_request_wrapper->get();
+    if (request == nullptr) {
+        error.SetError("Failed to allocate memory for checkpoint request");
+        return;
+    }
+
     request->id = util_strdup_s(containerID.c_str());
+    if (request->id == nullptr || strlen(request->id) == 0) {
+        error.SetError("Failed to allocate or empty container ID.");
+        return;
+    }
     request->target_file = util_strdup_s(targetFile.c_str());
+    if (request->target_file == nullptr || strlen(request->target_file) == 0) {
+        error.SetError("Failed to allocate or empty target file.");
+        return;
+    }
     request->keep_running = true;
 
-    if (m_cb->container.checkpoint(request, &response) != 0) {
-        if (response != nullptr && response->errmsg != nullptr) {
+    if (m_cb->container.checkpoint(request, &response) != 0 || response == nullptr) {
+        if (response == nullptr) {
+            error.SetError("Checkpoint response is null, unknown failure.");
+        } else if (response->errmsg != nullptr) {
             error.SetError(response->errmsg);
         } else {
-            error.SetError("Failed to call checkpoint container callback");
+            error.SetError("Failed to call checkpoint container callback with unknown error.");
         }
     }
 
     free_container_checkpoint_response(response);
-}                             
+}
 
 void ContainerManagerService::UpdateContainerResources(const std::string &containerID,
                                                        const runtime::v1::LinuxContainerResources &resources,

@@ -1159,6 +1159,7 @@ static int restore_read_wrapper(const char *restore_target, struct io_read_wrapp
     diff_reader->close = restore_archive_io_close;
 clean_out:
     free(fd_ptr);
+    fd_ptr = NULL;
     return ret;
 }
 
@@ -2026,14 +2027,17 @@ int storage_tar_diff_files(const char *id, const char *target_file, const char *
     graph_driver = storage_get_metadata_by_container_id(id);
     if (graph_driver == NULL) {
         ERROR("Failed to get storage metadata");
-        return -1;
+        ret = -1;
+        goto out;
     }
 
     if (archive_chroot_tar(graph_driver->data->upper_dir, target_file, rootpath, &errmsg) != 0) {
-        ret = -1;
         ERROR("Failed to tar files %s. %s", graph_driver->data->upper_dir, errmsg);
+        ret = -1;
+        goto out;
     }
 
+out:
     free_container_inspect_graph_driver(graph_driver);
     return ret;
 }

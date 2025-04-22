@@ -24,6 +24,7 @@
 #include "v1_cri_runtime_service_impl.h"
 #include "mailbox.h"
 #include "mailbox_message.h"
+#include <mutex>
 
 using namespace CRIV1;
 
@@ -621,6 +622,8 @@ grpc::Status RuntimeV1RuntimeServiceImpl::CheckpointContainer(grpc::ServerContex
 
     EVENT("Event: {Object: CRI, Type: Checkpointing Container: %s}", request->container_id().c_str());
 
+    static std::mutex checkpointMutex;
+    std::lock_guard<std::mutex> lock(checkpointMutex);
     m_rService->CheckpointContainer(request->container_id(), request->location(), error);
     if (!error.Empty()) {
         ERROR("Object: CRI, Type: Failed to checkpoint container %s", request->container_id().c_str());

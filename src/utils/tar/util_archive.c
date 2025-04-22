@@ -1405,9 +1405,7 @@ int archive_chroot_untar(const char *src_file, const char *dst_path, const char 
     }
 
 out:
-    if (reader.close != NULL) {
-        reader.close(reader.context, NULL);
-    }
+    reader.close(reader.context, NULL);
 
     return ret;
 }

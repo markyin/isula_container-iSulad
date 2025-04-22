@@ -1038,6 +1038,18 @@ static int get_request_container_info(const container_create_request *request, c
 
 static int get_request_image_info(const container_create_request *request, char **image_type, char **image_name)
 {
+#ifdef ENABLE_REMOTE_IMAGE
+    if (is_container_in_sandbox(request->sandbox) &&
+        strcmp(request->sandbox->image_type, IMAGE_TYPE_REMOTE) == 0) {
+        /*
+         * Note: Currently, remote image type and coco image type 
+         * are considered to be the same type.
+         */ 
+        *image_type = util_strdup_s(IMAGE_TYPE_REMOTE);
+        *image_name = util_strdup_s(IMAGE_NAME_COCO);
+        return 0;
+    }
+#endif
     *image_type = im_get_image_type(request->image, request->rootfs);
     if (*image_type == NULL) {
         return -1;
@@ -1501,6 +1513,14 @@ int container_create_cb(const container_create_request *request, container_creat
     }
 #endif
 
+#ifdef ENABLE_NRI
+    if (request->adjust != NULL && nri_adjust_host_spec(request->adjust, host_spec) != 0) {
+        ERROR("Failed to adjust host spec");
+        cc = ISULAD_ERR_INPUT;
+        goto clean_container_root_dir;
+    }
+#endif
+
     if (save_container_config_before_create(id, runtime_root, host_spec, v2_spec) != 0) {
         ERROR("Failed to malloc container_config_v2_common_config");
         cc = ISULAD_ERR_INPUT;
@@ -1634,6 +1654,7 @@ int container_create_cb(const container_create_request *request, container_creat
 
     EVENT("Event: {Object: %s, Type: Created %s}", id, name);
     (void)isulad_monitor_send_container_event(id, CREATE, -1, 0, NULL, NULL);
+
 #ifdef ENABLE_CRI_API_V1
     if (is_container_in_sandbox(request->sandbox)) {
         message.container_id = id;
@@ -1692,6 +1713,7 @@ pack_response:
     isula_libutils_free_log_prefix();
     malloc_trim(0);
     return (cc == ISULAD_SUCCESS) ? 0 : -1;
+    
 }
 
 
@@ -1874,7 +1896,6 @@ container_create_request* generate_create_container_request_restore(const contai
     container_create_request* restore_request = (container_create_request*)malloc(sizeof(container_create_request));
     if (restore_request == NULL) {
         ERROR("Request Out of memory");
-        free(restore_request);
         return NULL;
     }
 
@@ -1888,8 +1909,14 @@ container_create_request* generate_create_container_request_restore(const contai
     restore_target = (char *)util_common_calloc_s(sizeof(char));
     oci_runtime_spec_dump = (oci_runtime_spec *)util_common_calloc_s(sizeof(oci_runtime_spec));
     host_config_dump = (host_config *)util_common_calloc_s(sizeof(host_config));
-    container_config_dump = (container_config *)util_common_calloc_s(sizeof(container_config));
     container_config_v2_dump = (container_config_v2 *)util_common_calloc_s(sizeof(container_config_v2));
+
+    // Check if memory allocation was successful
+    if (restore_target == NULL || oci_runtime_spec_dump == NULL || host_config_dump == NULL || 
+        container_config_v2_dump == NULL) {
+        ERROR("Failed to allocate memory for configuration");
+        goto error_out;
+    }
 
     // 2. load checkpoint config files
     if (load_checkpoint_config_files(request->restore_archive, &restore_target, &oci_runtime_spec_dump,
@@ -1928,30 +1955,34 @@ container_create_request* generate_create_container_request_restore(const contai
     restore_request->customconfig = container_config_generate_json(container_config_dump, &ctx, &perror);
     if (restore_request->customconfig == NULL) {
         ERROR("Failed to generate custom config json: %s", perror);
+        free(perror);
         goto error_out;
     }
+
     restore_request->hostconfig = host_config_generate_json(host_config_dump, &ctx, &perror);
     if (restore_request->hostconfig == NULL) {
         ERROR("Failed to generate host config json: %s", perror);
+        free(perror);
         goto error_out;
     }
+
+#ifdef ENABLE_NRI
+    restore_request->adjust = request->adjust;
+#endif
 
     goto out;
 
 error_out:
-    free(restore_target);
     free(oci_runtime_spec_dump);
     free(host_config_dump);
     free(container_config_v2_dump);
-    free(container_config_dump);
+    free(restore_request);
     return NULL;
 
 out:
-    free(restore_target);
     free(oci_runtime_spec_dump);
     free(host_config_dump);
     free(container_config_v2_dump);
-    free(container_config_dump);
     return restore_request;
 }
 
@@ -1972,7 +2003,6 @@ int container_restore_cb(const container_create_request *request, container_crea
             ERROR("Failed to allocate memory for create container response");
             goto out;
         }
-        memset(*response, 0, sizeof(container_create_response));
     }
 
     // check if request->restore_archive exists
@@ -1989,6 +2019,9 @@ int container_restore_cb(const container_create_request *request, container_crea
             ERROR("Failed to generate create container request");
             goto out;
         }
+#ifdef ENABLE_NRI
+        restore_request->adjust = request->adjust;
+#endif
     }
 
     ret = container_create_cb(restore_request, response);
@@ -2003,11 +2036,10 @@ int container_restore_cb(const container_create_request *request, container_crea
     }
 
     pack_create_response(*response, restore_request->id, (*response)->cc);
-    clean_checkpoint_files(restore_request->restore_target);
     goto out;
 
 out:
+    clean_checkpoint_files(restore_request->restore_target);
     free(restore_request);
     return ((*response)->cc == ISULAD_SUCCESS) ? 0 : -1;
 }
-

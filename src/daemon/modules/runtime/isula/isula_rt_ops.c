@@ -57,6 +57,7 @@
 #include "console.h"
 #include "shim_constants.h"
 #include "checkpoint_common.h"
+#include "runtime_common.h"
 
 #define SHIM_BINARY "isulad-shim"
 #define RESIZE_FIFO_NAME "resize_fifo"
@@ -1294,8 +1295,14 @@ static int get_container_process_proc_info(const char *id, char *workdir, pid_pp
 int rt_isula_start(const char *id, const char *runtime, const rt_start_params_t *params, pid_ppid_info_t *pid_info)
 {
     char workdir[PATH_MAX] = { 0 };
+    char shim_pid_file_name[PATH_MAX] = { 0 };
+    pid_t pid = 0;
+    pid_t shim_pid = -1;
     int ret = -1;
+    int splice_ret = 0;
     int nret = 0;
+    __isula_auto_free proc_t *proc = NULL;
+    __isula_auto_free proc_t *p_proc = NULL;
 
     if (id == NULL || runtime == NULL || params == NULL || pid_info == NULL) {
         ERROR("nullptr arguments not allowed");
@@ -1308,9 +1315,40 @@ int rt_isula_start(const char *id, const char *runtime, const rt_start_params_t 
         return -1;
     }
 
-    if (get_container_process_proc_info(id, workdir, pid_info) != 0) {
+    splice_ret = snprintf(shim_pid_file_name, sizeof(shim_pid_file_name), "%s/shim-pid", workdir);
+    if (splice_ret < 0 || (size_t)splice_ret >= sizeof(shim_pid_file_name)) {
+        ERROR("%s: wrong shim workdir", id);
+        return -1;
+    }
+
+    pid = get_container_process_pid(workdir);
+    if (pid < 0) {
+        ERROR("%s: failed wait init pid", id);
         goto out;
     }
+
+    file_read_int(shim_pid_file_name, &shim_pid);
+    if (shim_pid < 0) {
+        ERROR("%s: failed to read isulad shim pid", id);
+        goto out;
+    }
+
+    proc = util_get_process_proc_info(pid);
+    if (proc == NULL) {
+        ERROR("%s: failed to read pidinfo", id);
+        goto out;
+    }
+
+    p_proc = util_get_process_proc_info(shim_pid);
+    if (p_proc == NULL) {
+        ERROR("%s: failed to read isulad shim pidinfo", id);
+        goto out;
+    }
+
+    pid_info->pid = proc->pid;
+    pid_info->start_time = proc->start_time;
+    pid_info->ppid = shim_pid;
+    pid_info->pstart_time = p_proc->start_time;
 
     if (runtime_call_simple(workdir, runtime, "start", NULL, 0, id, NULL) != 0) {
         ERROR("call runtime start id failed");
@@ -1405,14 +1443,6 @@ int rt_isula_rm(const char *id, const char *runtime, const rt_rm_params_t *param
 
     INFO("rmdir -r %s done", libdir);
     return 0;
-}
-
-static bool fg_exec(const rt_exec_params_t *params)
-{
-    if (params->console_fifos[0] != NULL || params->console_fifos[1] != NULL || params->console_fifos[2] != NULL) {
-        return true;
-    }
-    return false;
 }
 
 static char *try_generate_random_id()
@@ -1550,7 +1580,7 @@ int rt_isula_exec(const char *id, const char *runtime, const rt_exec_params_t *p
         }
     }
 
-    args.fg = fg_exec(params);
+    args.fg = rt_fg_exec(params);
     args.id = id;
     args.workdir = workdir;
     args.bundle = bundle;
@@ -2194,6 +2224,17 @@ int rt_isula_kill(const char *id, const char *runtime, const rt_kill_params_t *p
 int rt_isula_rebuild_config(const char *name, const char *runtime, const rt_rebuild_config_params_t *params)
 {
     return 0;
+}
+
+int rt_isula_read_pid_ppid_info(const char *id, const char *runtime, const rt_read_pid_ppid_info_params_t *params,
+                                pid_ppid_info_t *pid_info)
+{
+    return util_read_pid_ppid_info(params->pid, pid_info);
+}
+
+int rt_isula_detect_process(const char *id, const char *runtime, const rt_detect_process_params_t *params)
+{
+    return util_process_alive(params->pid, params->start_time) ? 0 : -1;
 }
 
 int rt_isula_checkpoint(const char *id, const char *runtime, const rt_checkpoint_params_t *params)

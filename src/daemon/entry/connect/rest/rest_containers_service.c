@@ -1412,8 +1412,10 @@ static void evhtp_send_checkpoint_response(evhtp_request_t *req, container_check
     evhtp_send_response(req, resp_str, rescode);
 
 out:
-    free(err);
     free(resp_str);
+    if (err != NULL){
+        free(err);
+    }
 }
 
 /* rest checkpoint cb */
@@ -1479,7 +1481,9 @@ static void evhtp_send_pause_response(evhtp_request_t *req, container_pause_resp
 
 out:
     free(resp_str);
-    free(err);
+    if (err != NULL){
+        free(err);
+    }
 }
 
 /* rest pause cb */

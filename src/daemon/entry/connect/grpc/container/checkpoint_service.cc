@@ -63,7 +63,6 @@ void ContainerCheckpointService::FillResponseTogRPC(void *containerRes, containe
 {
     const container_checkpoint_response *response = static_cast<const container_checkpoint_response *>(containerRes);
 
-    // Assuming you have a function named ResponseToGrpc for converting container_checkpoint_response to gRPC response
     ResponseToGrpc(response, gresponse);
 }
 

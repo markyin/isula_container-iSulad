@@ -100,6 +100,7 @@ Sandbox::Sandbox(const std::string id, const std::string &rootdir, const std::st
     const uint64_t defaultCreatedAt { 1 };
     m_state.createdAt = defaultCreatedAt;
     m_image = image;
+    m_state.pid = -1;
 }
 
 auto Sandbox::IsReady() -> bool
@@ -208,11 +209,6 @@ auto Sandbox::GetPid() -> uint32_t
 {
     ReadGuard<RWMutex> lock(m_stateMutex);
     return m_state.pid;
-}
-
-auto Sandbox::GetImage() -> const std::string &
-{
-    return m_image;
 }
 
 void Sandbox::DoUpdateExitedStatus(const ControllerExitInfo &exitInfo)
@@ -435,7 +431,11 @@ auto Sandbox::UpdateStatsInfo(const StatsInfo &info) -> StatsInfo
 
 void Sandbox::SetNetworkReady(bool ready)
 {
+    Errors tmp_error;
     m_networkReady = ready;
+    if (!SaveState(tmp_error)) {
+        ERROR("Failed to save sandbox state, %s for %s", m_id.c_str(), tmp_error.GetMessage().c_str());
+    }
 }
 
 auto Sandbox::Save(Errors &error) -> bool
@@ -494,7 +494,9 @@ auto Sandbox::Load(Errors &error) -> bool
     }
 
     LoadNetworkSetting();
+#ifdef ENABLE_SANDBOXER
     LoadSandboxTasks();
+#endif
 
     // When the sandbox status acquisition fails or wait fails, the sandbox status is set to not ready,
     // and the user decides whether to delete the sandbox.
@@ -506,6 +508,8 @@ auto Sandbox::Load(Errors &error) -> bool
     return true;
 }
 
+// no need to save state after recovery
+// when restarting isulad, the status will be updated again and wait sandbox
 void Sandbox::OnSandboxReady()
 {
     WriteGuard<RWMutex> lock(m_stateMutex);
@@ -516,6 +520,8 @@ void Sandbox::OnSandboxReady()
     m_state.status = SANDBOX_STATUS_RUNNING;
 }
 
+// no need to save intermediate state
+// when restarting isulad, the status will be updated again and wait sandbox
 void Sandbox::OnSandboxPending()
 {
     WriteGuard<RWMutex> lock(m_stateMutex);
@@ -583,9 +589,11 @@ void Sandbox::CleanupSandboxDirs()
         ERROR("Failed to delete sandbox's root directory %s", m_rootdir.c_str());
     }
 
+#ifdef ENABLE_SANDBOXER
     if (util_recursive_rmdir(m_statedir.c_str(), 0) != 0) {
-        ERROR("Failed to delete sandbox's state directory %s", m_rootdir.c_str());
+        ERROR("Failed to delete sandbox's state directory %s", m_statedir.c_str());
     }
+#endif
 }
 
 void Sandbox::PrepareSandboxDirs(Errors &error)
@@ -615,12 +623,14 @@ void Sandbox::PrepareSandboxDirs(Errors &error)
         goto out;
     }
 
+#ifdef ENABLE_SANDBOXER
     nret = util_mkdir_p(m_statedir.c_str(), TEMP_DIRECTORY_MODE);
     if (nret < 0) {
         error.Errorf("Unable to create sandbox state directory %s.", m_statedir.c_str());
         ERROR("Unable to create sandbox state directory %s.", m_statedir.c_str());
         goto out;
     }
+#endif
 
     umask(mask);
     return;
@@ -840,6 +850,7 @@ auto Sandbox::SaveState(Errors &error) -> bool
     state.pid = m_state.pid;
     state.status = m_state.status;
     state.updated_at = m_state.updatedAt;
+    state.network_ready = m_networkReady;
 
     stateJson = GenerateSandboxStateJson(&state);
     if (stateJson.length() == 0) {
@@ -889,20 +900,24 @@ auto Sandbox::GenerateSandboxMetadataJson(sandbox_metadata *metadata) -> std::st
 
 auto Sandbox::SaveMetadata(Errors &error) -> bool
 {
-    sandbox_metadata_runtime_info info = { 0 };
-    sandbox_metadata metadata = { 0 };
     int nret = -1;
     const std::string path = GetMetadataJsonPath();
     std::string metadataJson;
 
-    metadata.runtime_info = &info;
+    sandbox_metadata *metadata = static_cast<sandbox_metadata *>(util_common_calloc_s(sizeof(sandbox_metadata)));
+    if (metadata == nullptr) {
+        error.SetError("Out of memory");
+        return false;
+    }
 
-    FillSandboxMetadata(&metadata, error);
+    auto metadataWarpper = std::unique_ptr<CStructWrapper<sandbox_metadata>>(new CStructWrapper<sandbox_metadata>(metadata, free_sandbox_metadata));
+
+    FillSandboxMetadata(metadata, error);
     if (!error.Empty()) {
         return false;
     }
 
-    metadataJson = GenerateSandboxMetadataJson(&metadata);
+    metadataJson = GenerateSandboxMetadataJson(metadata);
     if (metadataJson.length() == 0) {
         error.Errorf("Failed to get sandbox metadata json for sandbox: '%s'", m_id.c_str());
         return false;
@@ -947,6 +962,7 @@ auto Sandbox::LoadState(Errors &error) -> bool
     m_state.createdAt = state->get()->created_at;
     m_state.updatedAt = state->get()->updated_at;
     m_state.status = (SandboxStatus)state->get()->status;
+    m_networkReady = state->get()->network_ready;
 
     return true;
 }
@@ -999,7 +1015,6 @@ auto Sandbox::LoadMetadata(Errors &error) -> bool
     m_runtimeInfo.sandboxer = std::string(metadata->get()->runtime_info->sandboxer);
     m_runtimeInfo.runtimeHandler = std::string(metadata->get()->runtime_info->runtime_handler);
     m_netMode = std::string(metadata->get()->net_mode);
-    m_networkReady = metadata->get()->network_ready;
     m_taskAddress = std::string(metadata->get()->task_address);
     m_netNsPath = std::string(metadata->get()->net_ns_path);
 
@@ -1101,13 +1116,24 @@ auto Sandbox::GetNetworkSettingsPath() -> std::string
 void Sandbox::FillSandboxMetadata(sandbox_metadata* metadata, Errors &error)
 {
     std::string jsonStr;
+    sandbox_metadata_runtime_info *info = nullptr;
+
     metadata->id = util_strdup_s(m_id.c_str());
     metadata->name = util_strdup_s(m_name.c_str());
+
+    info = static_cast<sandbox_metadata_runtime_info *>(util_common_calloc_s(sizeof(sandbox_metadata_runtime_info)));
+    if (info == NULL) {
+        error.SetError("Out of memory");
+        ERROR("Out of memory");
+        return;
+    }
+
+    metadata->runtime_info = info;
     metadata->runtime_info->runtime = util_strdup_s(m_runtimeInfo.runtime.c_str());
     metadata->runtime_info->sandboxer = util_strdup_s(m_runtimeInfo.sandboxer.c_str());
     metadata->runtime_info->runtime_handler = util_strdup_s(m_runtimeInfo.runtimeHandler.c_str());
+
     metadata->net_mode = util_strdup_s(m_netMode.c_str());
-    metadata->network_ready = m_networkReady;
     metadata->task_address = util_strdup_s(m_taskAddress.c_str());
     metadata->net_ns_path = util_strdup_s(m_netNsPath.c_str());
 
@@ -1118,4 +1144,34 @@ void Sandbox::FillSandboxMetadata(sandbox_metadata* metadata, Errors &error)
 
     metadata->sandbox_config_json = util_strdup_s(jsonStr.c_str());
 }
+
+#ifdef ENABLE_SANDBOXER
+void Sandbox::LoadSandboxTasks()
+{
+}
+
+auto Sandbox::PrepareContainer(const char *containerId, const char *baseFs,
+                               const oci_runtime_spec *ociSpec,
+                               const char *consoleFifos[]) -> int
+{
+    return 0;
+}
+
+auto Sandbox::PrepareExec(const char *containerId, const char *execId,
+                          defs_process *processSpec, const char *consoleFifos[]) -> int
+{
+    return 0;
+}
+
+auto Sandbox::PurgeContainer(const char *containerId) -> int
+{
+    return 0;
+}
+
+auto Sandbox::PurgeExec(const char *containerId, const char *execId) -> int
+{
+    return 0;
+}
+#endif
+
 }

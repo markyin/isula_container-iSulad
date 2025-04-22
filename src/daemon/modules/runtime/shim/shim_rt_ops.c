@@ -36,6 +36,7 @@
 #include "shim_rt_monitor.h"
 #include "supervisor.h"
 #include "isulad_config.h"
+#include "runtime_common.h"
 
 #define EXIT_SIGNAL_OFFSET_X 128
 
@@ -589,7 +590,8 @@ int rt_shim_exec(const char *id, const char *runtime, const rt_exec_params_t *pa
         goto out;
     }
 
-    if (shim_v2_wait(id, params->suffix, exit_code) != 0) {
+    if (rt_fg_exec(params) &&
+        shim_v2_wait(id, params->suffix, exit_code) != 0) {
         ERROR("%s: failed to wait exec process", id);
         ret = -1;
         goto out;
@@ -777,11 +779,37 @@ int rt_shim_listpids(const char *id, const char *runtime, const rt_listpids_para
     return 0;
 }
 
+static void transform_stats_info_from_runtime(struct Stats *stats,
+                                              struct runtime_container_resources_stats_info *info)
+{
+    if (info == NULL) {
+        return;
+    }
+    info->pids_current = stats->pids_current;
+    info->cpu_use_nanos = stats->cpu_use_nanos;
+    info->cpu_system_use = stats->cpu_system_use;
+    info->mem_used = stats->mem_used;
+    info->mem_limit = stats->mem_limit;
+    info->rss_bytes = stats->rss_bytes;
+    info->inactive_file_total = stats->inactive_file_total;
+    info->page_faults = stats->page_faults;
+    info->major_page_faults = stats->major_page_faults;
+    info->swap_used = stats->swap_used;
+    info->swap_limit = stats->swap_limit;
+    info->blkio_read = stats->blkio_read;
+    info->blkio_write = stats->blkio_write;
+}
+
 int rt_shim_resources_stats(const char *id, const char *runtime, const rt_stats_params_t *params,
                             struct runtime_container_resources_stats_info *rs_stats)
 {
-    ERROR("rt_shim_resources_stats not impl");
-    return -1;
+    struct Stats ss = { 0 };
+    if (shim_v2_stats(id, &ss) != 0) {
+        ERROR("rt_shim_stats failed");
+        return -1;
+    }
+    transform_stats_info_from_runtime(&ss, rs_stats);
+    return 0;
 }
 
 int rt_shim_resize(const char *id, const char *runtime, const rt_resize_params_t *params)
@@ -817,6 +845,28 @@ int rt_shim_kill(const char *id, const char *runtime, const rt_kill_params_t *pa
 // the config file of oci runtime is config.json. If it is damaged, it cannot be rebuilt.
 int rt_shim_rebuild_config(const char *name, const char *runtime, const rt_rebuild_config_params_t *params)
 {
+    return 0;
+}
+
+int rt_shim_read_pid_ppid_info(const char *name, const char *runtime, const rt_read_pid_ppid_info_params_t *params,
+                               pid_ppid_info_t *pid_info)
+{
+    if (pid_info == NULL) {
+        ERROR("Invalid input params");
+        return -1;
+    }
+
+    pid_info->pid = params->pid;
+    return 0;
+}
+
+int rt_shim_detect_process(const char *name, const char *runtime, const rt_detect_process_params_t *params)
+{
+    if (shim_v2_kill(name, NULL, 0, false) != 0) {
+        ERROR("%s: detect process failed", name);
+        return -1;
+    }
+
     return 0;
 }
 

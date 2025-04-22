@@ -44,9 +44,8 @@ function make_crictl()
     git clone https://gitee.com/duguhaotian/cri-tools.git
     go version
     cd cri-tools
-    # crictl v1.18 cannot recognise the SecurityProfile seccomp of LinuxSandboxSecurityContext
-    # and the LinuxContainerSecurityContext.has_seccomp() always false
-    git checkout v1.22.0
+    # update crictl to 1.25, used to test cri v1 alpha and cri v1.
+    git checkout v1.25.0
     make -j $nproc
     echo "make cri-tools: $?"
     cp ./build/bin/crictl ${builddir}/bin/
@@ -161,6 +160,7 @@ cd lib-shim-v2
 tar xf lib-shim-v2-*
 dname=$(tar -tf lib-shim-v2-*.tar.gz | head -1)
 cd $dname
+git apply ../0*
 mkdir .cargo
 cat >> ./.cargo/config << EOF
 [source.crates-io]

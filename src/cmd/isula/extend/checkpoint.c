@@ -74,7 +74,6 @@ out:
 int cmd_checkpoint_main(int argc, const char **argv)
 {
     int i = 0;
-    char file[PATH_MAX] = { 0 };
     struct isula_libutils_log_config lconf = { 0 };
     isula_libutils_default_log_config(argv[0], &lconf);
 
@@ -113,6 +112,7 @@ int cmd_checkpoint_main(int argc, const char **argv)
     if (g_cmd_checkpoint_args.file[0] != '/') {
         int sret;
         char cwd[PATH_MAX] = { 0 };
+        char file[PATH_MAX] = { 0 };
         if (!getcwd(cwd, sizeof(cwd))) {
             CMD_SYSERROR("Get cwd failed");
             exit(ECOMMON);

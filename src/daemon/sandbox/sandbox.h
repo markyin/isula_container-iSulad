@@ -23,6 +23,9 @@
 #include <isula_libutils/container_network_settings.h>
 #include <isula_libutils/sandbox_state.h>
 #include <isula_libutils/sandbox_metadata.h>
+#ifdef ENABLE_SANDBOXER
+#include <isula_libutils/oci_runtime_spec.h>
+#endif
 
 #include "api_v1.grpc.pb.h"
 #include "errors.h"
@@ -30,7 +33,6 @@
 #include "controller_manager.h"
 #include "cstruct_wrapper.h"
 #include "read_write_lock.h"
-#include "sandbox_task.h"
 
 namespace sandbox {
 
@@ -106,7 +108,6 @@ public:
     auto GetCreatedAt() -> uint64_t;
     auto GetPid() -> uint32_t;
     auto GetTaskAddress() const -> const std::string &;
-    auto GetImage() -> const std::string &;
     void SetNetMode(const std::string &mode);
     void SetController(std::shared_ptr<Controller> controller);
     void AddAnnotations(const std::string &key, const std::string &value);
@@ -117,6 +118,7 @@ public:
     auto UpdateStatsInfo(const StatsInfo &info) -> StatsInfo;
     void SetNetworkReady(bool ready);
     void SetNetworkMode(const std::string &networkMode);
+    void SetSandboxConfig(const runtime::v1::PodSandboxConfig &config);
     auto FindAvailableVsockPort(uint32_t &port) -> bool;
     void ReleaseVsockPort(uint32_t port);
     auto CleanupSandboxFiles(Errors &error) -> bool;
@@ -140,14 +142,17 @@ public:
     auto Remove(Errors &error) -> bool;
     void Status(runtime::v1::PodSandboxStatus &status);
 
+#ifdef ENABLE_SANDBOXER
     // for sandbox api update
-    virtual void LoadSandboxTasks() = 0;
-    virtual auto SaveSandboxTasks() -> bool = 0;
-    virtual auto AddSandboxTasks(sandbox_task *task) -> bool = 0;
-    virtual auto GetAnySandboxTasks() -> std::string = 0;
-    virtual void DeleteSandboxTasks(const char *containerId) = 0;
-    virtual auto AddSandboxTasksProcess(const char *containerId, sandbox_process *processes) -> bool = 0;
-    virtual void DeleteSandboxTasksProcess(const char *containerId, const char *execId) = 0;
+    virtual void LoadSandboxTasks();
+    virtual auto PrepareContainer(const char *containerId, const char *baseFs,
+                                  const oci_runtime_spec *ociSpec,
+                                  const char *consoleFifos[]) -> int;
+    virtual auto PrepareExec(const char *containerId, const char *execId,
+                             defs_process *processSpec, const char *consoleFifos[]) -> int;
+    virtual auto PurgeContainer(const char *containerId) -> int;
+    virtual auto PurgeExec(const char *containerId, const char *execId) -> int;
+#endif
 
 private:
     auto SaveState(Errors &error) -> bool;
@@ -158,7 +163,6 @@ private:
     auto LoadMetadata(Errors &error) -> bool;
     void LoadNetworkSetting();
 
-    void SetSandboxConfig(const runtime::v1::PodSandboxConfig &config);
     void SetNetworkSettings(const std::string &settings, Errors &error);
     auto CreateHostname(bool shareHost, Errors &error) -> bool;
     auto CreateHosts(bool shareHost, Errors &error) -> bool;
