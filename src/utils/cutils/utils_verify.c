@@ -706,21 +706,32 @@ int util_valid_env(const char *env, char **dst)
     if (value == NULL) {
         *dst = NULL;
         goto out;
-    } else {
-        int sret;
-        size_t len = strlen(env) + 1 + strlen(value) + 1;
-        *dst = (char *)util_common_calloc_s(len);
-        if (*dst == NULL) {
-            ERROR("Out of memory");
-            ret = -1;
-            goto out;
-        }
-        sret = snprintf(*dst, len, "%s=%s", env, value);
-        if (sret < 0 || (size_t)sret >= len) {
-            ERROR("Failed to compose env string");
-            ret = -1;
-            goto out;
-        }
+    }
+
+    size_t env_len = strlen(env);
+    size_t value_len = strlen(value);
+    if (env_len > SIZE_MAX - 2 ||
+        value_len > SIZE_MAX - env_len - 2 ||
+        (env_len + value_len) > SIZE_MAX - 2) {
+        ERROR("Environment variable length exceeds maximum");
+        ret = -1;
+        goto out;
+    }
+    size_t len = env_len + value_len + 2;
+    *dst = (char *)util_common_calloc_s(len);
+    if (*dst == NULL) {
+        ERROR("Out of memory");
+        ret = -1;
+        goto out;
+    }
+    
+    int sret = snprintf(*dst, len, "%s=%s", env, value);
+    if (sret < 0 || (size_t)sret >= len) {
+        ERROR("Failed to compose env string");
+        free(*dst);
+        *dst == NULL;
+        ret = -1;
+        goto out;
     }
 
 out:

@@ -500,7 +500,8 @@ struct volumes *local_volume_list(void)
     vols = new_empty_volumes(size);
     if (vols == NULL) {
         ERROR("out of memory");
-        return NULL;
+        ret = -1;
+        goto out;
     }
 
     itor = map_itor_new(g_volumes->vols_by_name);

@@ -73,6 +73,7 @@ static char *corresponding_cert_name(const char *key_name)
 {
     char cert_name[PATH_MAX] = { 0 };
     char *tmp_key_name = NULL;
+    char *result = NULL;
     int sret = 0;
 
     if (key_name == NULL) {
@@ -91,11 +92,14 @@ static char *corresponding_cert_name(const char *key_name)
     sret = snprintf(cert_name, sizeof(cert_name), "%s.cert", tmp_key_name);
     if (sret < 0 || (size_t)sret >= sizeof(cert_name)) {
         ERROR("Failed to sprintf cert name");
-        free(tmp_key_name);
-        return NULL;
+        goto out;
     }
 
-    return util_strdup_s(cert_name);
+    result = util_strdup_s(cert_name);
+
+out:
+    free(tmp_key_name);
+    return result;
 }
 
 static int get_path_by_cert_name(const char *path, const char *cert_name, char **cert_path, char **key_path)

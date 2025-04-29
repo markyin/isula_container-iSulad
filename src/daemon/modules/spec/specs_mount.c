@@ -2506,7 +2506,7 @@ static int append_network_files_mounts(defs_mount ***all_mounts, size_t *all_mou
     }
 
     if (!util_file_exists(v2_spec->hosts_path)) {
-        WARN("HostsPath set to %s, but can't stat this filename; skipping", v2_spec->resolv_conf_path);
+        WARN("HostsPath set to %s, but can't stat this filename; skipping", v2_spec->hosts_path);
     } else {
         /* add network config files */
         if (!has_hosts_mount) {
@@ -2544,13 +2544,14 @@ static int append_network_files_mounts(defs_mount ***all_mounts, size_t *all_mou
     }
 
     if (!util_file_exists(v2_spec->hostname_path)) {
-        WARN("HostnamePath set to %s, but can't stat this filename; skipping", v2_spec->resolv_conf_path);
+        WARN("HostnamePath set to %s, but can't stat this filename; skipping", v2_spec->hostname_path);
     } else {
         if (!has_hostname_mount) {
 #ifdef ENABLE_SELINUX
             if (relabel(v2_spec->hostname_path, v2_spec->mount_label, share) != 0) {
                 ERROR("Error to relabel hostname path: %s", v2_spec->hostname_path);
-                return -1;
+                ret = -1;
+                goto out;
             }
 #endif
             if (!mount_file(all_mounts, all_mounts_len, v2_spec->hostname_path, ETC_HOSTNAME)) {
