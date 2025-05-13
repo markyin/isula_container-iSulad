@@ -294,7 +294,6 @@ static inline bool is_sandbox_container(container_sandbox_info *sandbox)
 {
     return sandbox != NULL && sandbox->is_sandbox_container;
 }
-// #endif
 
 static inline bool is_container_in_sandbox(container_sandbox_info *sandbox)
 {
