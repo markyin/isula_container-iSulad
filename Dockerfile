@@ -24,9 +24,9 @@
 FROM	centos:7.6.1810 AS build
 MAINTAINER LiFeng <lifeng68@huawei.com>
 
-RUN echo "nameserver 8.8.8.8" > /etc/resolv.conf && \
-    echo "nameserver 8.8.4.4" >> /etc/resolv.conf && \
-    echo "search localdomain" >> /etc/resolv.conf
+# RUN echo "nameserver 8.8.8.8" > /etc/resolv.conf && \
+#     echo "nameserver 8.8.4.4" >> /etc/resolv.conf && \
+#     echo "search localdomain" >> /etc/resolv.conf
 
 # Install dependency package
 RUN yum clean all && yum makecache && yum install -y epel-release && yum swap -y fakesystemd systemd && \
