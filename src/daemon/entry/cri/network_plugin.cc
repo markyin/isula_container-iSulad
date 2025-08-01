@@ -68,7 +68,14 @@ static void runGetIP(void *cmdArgs)
     args[11] = util_strdup_s("scope");
     args[12] = util_strdup_s("global");
     args[13] = nullptr;
-    execvp(tmpArgs[0], args);
+    if (execvp(tmpArgs[0], args) != 0) {
+        SYSERROR("execvp failed for command '%s'", tmpArgs[0]);
+        for (size_t i = 0; i < ARGS_NUM; i++){
+            free(args[i]);
+            args[i] = nullptr;
+        }
+        exit(1);
+    }
 }
 
 static std::string ParseIPFromLine(const char *line, const char *stdout_str)
@@ -175,8 +182,9 @@ void GetPodIP(const std::string &nsenterPath, const std::string &netnsPath, cons
         WARN("Get ipv4 failed: %s", tmpErr.GetCMessage());
     }
 
-    GetOnePodIP(nsenterPath, netnsPath, interfaceName, "-6", getIPs, error);
-    if (error.NotEmpty()) {
+    tmpErr.Clear();
+    GetOnePodIP(nsenterPath, netnsPath, interfaceName, "-6", getIPs, tmpErr);
+    if (tmpErr.NotEmpty()) {
         WARN("Get ipv6 failed: %s", tmpErr.GetCMessage());
     }
 

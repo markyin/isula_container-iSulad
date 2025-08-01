@@ -564,6 +564,12 @@ int oci_rmi(const im_rmi_request *request)
         goto out;
     }
 
+    if (image_names_len == 0) {
+        ERROR("No image names found for '%s'", real_image_name);
+        ret = -1;
+        goto out;
+    }
+
     image_ID = storage_img_get_image_id(real_image_name);
     if (image_ID == NULL) {
         ERROR("Get id of image %s failed", real_image_name);
@@ -624,7 +630,7 @@ out:
     free(real_image_name);
     free(image_ID);
     util_free_array_by_len(image_names, image_names_len);
-    util_free_array_by_len(reduced_image_names, image_names_len - 1);
+    util_free_array_by_len(reduced_image_names, reduced_image_names_len);
     return ret;
 }
 

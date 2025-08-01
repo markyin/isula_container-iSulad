@@ -56,7 +56,10 @@ size_t strlncat(char *dststr, size_t dststr_size, const char *srcstr, size_t src
 
     if (dsize < dststr_size) {
         size_t rsize = dststr_size - dsize;
-        size_t ncpy = ssize < rsize ? ssize : (rsize - 1);
+        size_t ncpy = (rsize == 0) ? 0 : (ssize < rsize ? ssize : (rsize - 1));
+        if (dsize > SIZE_MAX - ncpy) {
+            return SIZE_MAX;
+        }
         (void)memcpy(dststr + dsize, srcstr, ncpy);
         dststr[dsize + ncpy] = '\0';
     }

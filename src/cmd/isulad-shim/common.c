@@ -323,7 +323,7 @@ char *read_text_file(const char *path)
     }
 
     len = ftell(filp);
-    if (len > max_size) {
+    if (len < 0 || len > max_size) {
         goto err_out;
     }
     if (fseek(filp, 0, SEEK_SET)) {

@@ -1372,6 +1372,12 @@ static int do_delete_container(container_t *cont)
         goto out;
     }
 
+    if (cont->hostconfig == NULL){
+        ERROR("Hostconfig is NULL, cannot delete network for container %s", id);
+        ret = -1;
+        goto out;
+    }
+
     do_delete_network(cont);
 
     ret = snprintf(container_state, sizeof(container_state), "%s/%s", statepath, id);

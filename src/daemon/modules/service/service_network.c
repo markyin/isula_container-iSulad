@@ -264,7 +264,7 @@ static int do_append_host_port(const char *key, const char *host_ip, int host_po
     }
 
     if (!is_valid_port(host_port)) {
-        ERROR("Invalid container port: %d", container_port);
+        ERROR("Invalid host port: %d", host_port);
         ret = -1;
         goto out;
     }
@@ -1344,8 +1344,13 @@ static int setup_network(container_t *cont)
         goto out;
     }
 
-    if (do_set_portmapping_for_setup(cont->hostconfig, cont->common_config != NULL ? cont->common_config->config : NULL,
-                                     config, &merged_ports) != 0) {
+    if (cont == NULL || cont->common_config == NULL || cont->common_config->config == NULL){
+        ERROR("Container is invalid or common_config is NULL");
+        ret = -1;
+        goto out;
+    }
+
+    if (do_set_portmapping_for_setup(cont->hostconfig, cont->common_config->config, config, &merged_ports) != 0) {
         ret = -1;
         goto out;
     }
@@ -1424,6 +1429,12 @@ static int do_set_portmapping_for_teardown(const container_t *cont, network_api_
     }
 
     cni_ports = util_common_calloc_s(sizeof(cni_anno_port_mappings_container));
+    if (cni_ports == NULL){
+        ERROR("Out of memory");
+        ret = -1;
+        goto out;
+    }
+
     cni_ports->items = util_smart_calloc_s(sizeof(cni_anno_port_mappings_container *),
                                            cont->network_settings->cni_ports_len);
     if (cni_ports->items == NULL) {

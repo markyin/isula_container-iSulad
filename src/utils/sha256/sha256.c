@@ -131,7 +131,8 @@ char *sha256_digest_file(const char *filename, bool isgzip)
     buffer = util_common_calloc_s(BLKSIZE);
     if (buffer == NULL) {
         ERROR("out of memory");
-        return NULL;
+        ret = -1;
+        goto out;
     }
 
 #if OPENSSL_VERSION_MAJOR >= 3
@@ -207,7 +208,8 @@ char *sha256_digest_file(const char *filename, bool isgzip)
         int sret = snprintf(output_buffer + (i * 2), 3, "%02x", (unsigned int)outdigest[i]);
         if (sret >= 3 || sret < 0) {
             ERROR("snprintf failed when calc sha256 from file %s, result is %d", filename, sret);
-            return NULL;
+            ret = -1;
+            goto out;
         }
     }
 
@@ -219,7 +221,8 @@ char *sha256_digest_file(const char *filename, bool isgzip)
         int sret = snprintf(output_buffer + (i * 2), 3, "%02x", (unsigned int)hash[i]);
         if (sret >= 3 || sret < 0) {
             ERROR("snprintf failed when calc sha256 from file %s, result is %d", filename, sret);
-            return NULL;
+            ret = -1;
+            goto out;
         }
     }
     output_buffer[SHA256_DIGEST_LENGTH * 2] = '\0';

@@ -869,6 +869,11 @@ char *util_read_text_file(const char *path)
     }
 
     len = ftell(filp);
+    if (len < 0) {
+        SYSERROR("Failed to ftell file %s", path);
+        goto err_out;
+    }
+
     if (len > max_size) {
         ERROR("File to large!");
         goto err_out;
