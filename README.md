@@ -111,7 +111,7 @@ you should run `rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-openEuler` first.
 
 ### Configure
 
-Configure the container image registry address, for example "docker.io" or other registry addrss.
+Configure the container image registry address, for example "docker.io" or other registry address.
 
 ```shell
 # cat /etc/isulad/daemon.json
