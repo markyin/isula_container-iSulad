@@ -67,6 +67,9 @@ int rt_shim_rebuild_config(const char *name, const char *runtime, const rt_rebui
 int rt_shim_read_pid_ppid_info(const char *id, const char *runtime, const rt_read_pid_ppid_info_params_t *params,
                                pid_ppid_info_t *pid_info);
 int rt_shim_detect_process(const char *id, const char *runtime, const rt_detect_process_params_t *params);
+int rt_shim_checkpoint(const char *id, const char *runtime, const rt_checkpoint_params_t *params);
+int rt_shim_restore(const char *id, const char *runtime, const rt_create_params_t *params, pid_ppid_info_t *pid_info);
+
 #ifdef __cplusplus
 }
 #endif

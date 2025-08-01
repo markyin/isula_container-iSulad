@@ -587,6 +587,29 @@ struct isula_export_response {
     uint32_t server_errono;
     char *errmsg;
 };
+struct isula_checkpoint_request {
+    char *name;
+    char *target_file;
+    bool keep_running;
+};
+
+struct isula_checkpoint_response {
+    uint32_t cc;
+    uint32_t server_errono;
+    char *errmsg;
+};
+
+struct isula_restore_request {
+    char *target_file;
+    char *container_spec_json;
+};
+
+struct isula_restore_response {
+    char *id;
+    uint32_t cc;
+    uint32_t server_errono;
+    char *errmsg;
+};
 
 struct isula_rename_request {
     char *old_name;
@@ -852,6 +875,14 @@ void isula_pull_response_free(struct isula_pull_response *response);
 void isula_export_request_free(struct isula_export_request *request);
 
 void isula_export_response_free(struct isula_export_response *response);
+
+void isula_checkpoint_request_free(struct isula_checkpoint_request *request);
+
+void isula_checkpoint_response_free(struct isula_checkpoint_response *response);
+
+void isula_restore_request_free(struct isula_restore_request *request);
+
+void isula_restore_response_free(struct isula_restore_response *response);
 
 void isula_rename_request_free(struct isula_rename_request *request);
 

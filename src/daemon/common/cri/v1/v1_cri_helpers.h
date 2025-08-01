@@ -21,6 +21,8 @@
 
 #include <isula_libutils/docker_seccomp.h>
 #include <isula_libutils/host_config.h>
+#include <isula_libutils/container_config_v2.h>
+#include <isula_libutils/oci_runtime_spec.h>
 #include <isula_libutils/container_config.h>
 
 #include "api_v1.pb.h"
@@ -81,6 +83,19 @@ void GenerateCDIRequestedDevices(const runtime::v1::ContainerConfig &config, hos
 
 auto GetContainerStatus(service_executor_t *m_cb, const std::string &containerID, Errors &error)
 -> std::unique_ptr<runtime::v1::ContainerStatus>;
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int load_checkpoint_config_files(const char *restore_archive, char **restore_target, oci_runtime_spec **ociconfig,
+                                      host_config **hostconfig, container_config_v2 **configv2, char **error);
+
+#ifdef __cplusplus
+}
+#endif
+auto LoadCheckpointConfigFiles(const std::string &image, char **restore_target, oci_runtime_spec **ociconfig,
+                               host_config **hostconfig, container_config_v2 **configv2, Errors &error) -> int;
 
 }; // namespace CRIHelpers
 

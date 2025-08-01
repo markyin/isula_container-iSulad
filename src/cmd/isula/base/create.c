@@ -695,6 +695,10 @@ error_out:
     return NULL;
 }
 
+isula_container_config_t *call_request_pack_custom_conf(const struct client_arguments *args) {
+    return request_pack_custom_conf(args);
+}
+
 static int request_pack_host_ns_change_files(const struct client_arguments *args, isula_host_config_t *hostconfig)
 {
     int ret = 0;

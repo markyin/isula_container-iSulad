@@ -91,6 +91,8 @@ typedef struct _container_t_ {
     char *root_path;
     char *state_path;
     char *image_id;
+    bool restore;
+    char *restore_archive;
     container_config_v2_common_config *common_config;
     container_state_t *state;
     // skip remove network when restarting
@@ -287,7 +289,7 @@ bool container_is_in_gc_progress(const char *id);
 
 int container_module_init(void);
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
 static inline bool is_sandbox_container(container_sandbox_info *sandbox)
 {
     return sandbox != NULL && sandbox->is_sandbox_container;
@@ -297,7 +299,7 @@ static inline bool is_container_in_sandbox(container_sandbox_info *sandbox)
 {
     return sandbox != NULL && !sandbox->is_sandbox_container;
 }
-#endif
+// #endif
 
 #if defined(__cplusplus) || defined(c_plusplus)
 }

@@ -44,6 +44,25 @@ std::string MakeSandboxName(const runtime::v1::PodSandboxMetadata &metadata)
     return sname;
 }
 
+std::string MakeContainerNameByMetadata(const runtime::v1::PodSandboxMetadata &sbMetadata, const runtime::v1::ContainerMetadata &cMetadata)
+{
+    std::string sname;
+
+    sname.append(CRI::Constants::kubePrefix);
+    sname.append(CRI::Constants::nameDelimiter);
+    sname.append(cMetadata.name());
+    sname.append(CRI::Constants::nameDelimiter);
+    sname.append(sbMetadata.name());
+    sname.append(CRI::Constants::nameDelimiter);
+    sname.append(sbMetadata.namespace_());
+    sname.append(CRI::Constants::nameDelimiter);
+    sname.append(sbMetadata.uid());
+    sname.append(CRI::Constants::nameDelimiter);
+    sname.append(std::to_string(cMetadata.attempt()));
+
+    return sname;
+}
+
 std::string MakeContainerName(const runtime::v1::PodSandboxConfig &s, const runtime::v1::ContainerConfig &c)
 {
     std::string sname;

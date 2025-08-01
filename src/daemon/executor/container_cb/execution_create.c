@@ -62,6 +62,7 @@
 #include "opt_log.h"
 #include "runtime_api.h"
 #include "id_name_manager.h"
+#include "checkpoint_common.h"
 #include "mailbox.h"
 #include "specs_mount.h"
 
@@ -69,7 +70,7 @@
 #include "nri_spec.h"
 #endif
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
 static bool validate_sandbox_info(const container_sandbox_info *sandbox)
 {
     bool valid = (sandbox->sandboxer != NULL && sandbox->id != NULL &&
@@ -77,7 +78,7 @@ static bool validate_sandbox_info(const container_sandbox_info *sandbox)
                   sandbox->hosts_path != NULL && sandbox->resolv_conf_path != NULL);
     return valid;
 }
-#endif
+// #endif
 
 static int create_request_check(const container_create_request *request)
 {
@@ -103,13 +104,13 @@ static int create_request_check(const container_create_request *request)
         goto out;
     }
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     if (request->sandbox != NULL && !validate_sandbox_info(request->sandbox)) {
         ERROR("Invalid sandbox info");
         ret = -1;
         goto out;
     }
-#endif
+// #endif
 
     if (request->hostconfig == NULL) {
         ERROR("Receive NULL Request hostconfig");
@@ -647,9 +648,21 @@ out:
     return ret;
 }
 
+// #ifdef ENABLE_CRI_API_V1
+static void container_fill_restore_info(container_t *cont, const container_create_request *request)
+{
+    if (request->restore_id == NULL) {
+        return;
+    }
+    cont->restore = true;
+    cont->restore_archive = util_strdup_s(request->restore_archive);
+}
+// #endif /* ENABLE_CRI_API_V1 */
+
 static int register_new_container(const char *id, const char *image_id, const char *runtime, host_config *host_spec,
                                   container_config_v2_common_config *v2_spec,
-                                  container_network_settings *network_settings)
+                                  container_network_settings *network_settings,
+                                  const container_create_request *request)
 {
     int ret = -1;
     bool registered = false;
@@ -692,6 +705,10 @@ static int register_new_container(const char *id, const char *image_id, const ch
         ERROR("Failed to fill restart manager");
         goto out;
     }
+
+// #ifdef ENABLE_CRI_API_V1
+    container_fill_restore_info(cont, request);
+// #endif /* ENABLE_CRI_API_V1 */
 
 #ifdef ENABLE_NETWORK
     // Allow network settings to be NULL for a temporary period, update it later
@@ -746,7 +763,7 @@ static int maintain_container_id(const container_create_request *request, char *
         name = util_strdup_s(request->id);
     }
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     // Under CRI API V1, that sandbox not nil and for pause indicates a pause pod
     // We maintain id and name manager in sandbox from upper level
     skip_id_name_manage = is_sandbox_container(request->sandbox);
@@ -754,15 +771,20 @@ static int maintain_container_id(const container_create_request *request, char *
         id = util_strdup_s(request->sandbox->id);
         nret = id_name_manager_has_id_and_name(id, name);
     } else {
-#endif
+// #endif
         if (name == NULL) {
             nret = id_name_manager_add_entry_with_new_id_and_name(&id, &name);
+// #ifdef ENABLE_CRI_API_V1
+        } else if (request->restore_id != NULL) {
+            id = util_strdup_s(request->restore_id);
+            nret = id_name_manager_add_entry_with_existing_id(id, name);
+// #endif /* ENABLE_CRI_API_V1 */
         } else {
             nret = id_name_manager_add_entry_with_new_id(name, &id);
         }
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     }
-#endif
+// #endif
 
     if (!nret) {
         __isula_auto_free char *used_id = NULL;
@@ -1167,7 +1189,7 @@ static int get_basic_spec(const container_create_request *request, host_config *
     if (*host_spec == NULL) {
         return -1;
     }
-
+ 
     if (adapt_host_spec(*host_spec, sysinfo) != 0) {
         return -1;
     }
@@ -1182,7 +1204,8 @@ static int get_basic_spec(const container_create_request *request, host_config *
 
 static int do_image_create_container_roofs_layer(const char *container_id, const char *image_type,
                                                  const char *image_name, const char *mount_label, const char *rootfs,
-                                                 json_map_string_string *storage_opt, char **real_rootfs)
+                                                 json_map_string_string *storage_opt, char **real_rootfs,
+                                                 const char *restore_target)
 {
     int ret = 0;
     im_prepare_request *request = NULL;
@@ -1198,6 +1221,7 @@ static int do_image_create_container_roofs_layer(const char *container_id, const
     request->image_type = util_strdup_s(image_type);
     request->mount_label = util_strdup_s(mount_label);
     request->rootfs = util_strdup_s(rootfs);
+    request->restore_target = util_strdup_s(restore_target);
     if (storage_opt != NULL) {
         request->storage_opt = util_common_calloc_s(sizeof(json_map_string_string));
         if (request->storage_opt == NULL) {
@@ -1334,7 +1358,7 @@ out:
     return ret;
 }
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
 static int dup_container_sandbox_info(const container_sandbox_info *src, container_sandbox_info **dest)
 {
     __isula_auto_free char *json = NULL;
@@ -1374,7 +1398,7 @@ static int v2_spec_fill_sandbox_info(const container_sandbox_info *sandbox_info,
 
     return 0;
 }
-#endif
+// #endif
 
 static int save_container_config_before_create(const char *id, const char *runtime_root, host_config *host_spec,
                                                container_config_v2_common_config *v2_spec)
@@ -1466,7 +1490,7 @@ int container_create_cb(const container_create_request *request, container_creat
 
     v2_spec_fill_basic_info(id, name, image_name, image_type, container_spec, v2_spec);
 
-#ifdef ENABLE_CRI_API_V1
+// #ifdef ENABLE_CRI_API_V1
     if (v2_spec_fill_sandbox_info(request->sandbox, v2_spec) != 0) {
         ERROR("Failed to fill sandbox info");
         cc = ISULAD_ERR_INPUT;
@@ -1479,6 +1503,14 @@ int container_create_cb(const container_create_request *request, container_creat
     // maintained by sandbox, so we skip here and allow networksettings to be nil for a temporary period.
     skip_id_name_manage = is_sandbox_container(request->sandbox);
     skip_sandbox_key_manage = (is_sandbox_container(request->sandbox) && namespace_is_cni(host_spec->network_mode));
+// #endif
+
+#ifdef ENABLE_NRI
+    if (request->adjust != NULL && nri_adjust_host_spec(request->adjust, host_spec) != 0) {
+        ERROR("Failed to adjust host spec");
+        cc = ISULAD_ERR_INPUT;
+        goto clean_container_root_dir;
+    }
 #endif
 
 #ifdef ENABLE_NRI
@@ -1508,7 +1540,7 @@ int container_create_cb(const container_create_request *request, container_creat
     }
 
     ret = do_image_create_container_roofs_layer(id, image_type, image_name, v2_spec->mount_label, request->rootfs,
-                                                host_spec->storage_opt, &real_rootfs);
+                                                host_spec->storage_opt, &real_rootfs, request->restore_target);
     if (ret != 0) {
         ERROR("Can not create container %s rootfs layer", id);
         cc = ISULAD_ERR_EXEC;
@@ -1611,7 +1643,7 @@ int container_create_cb(const container_create_request *request, container_creat
         goto umount_channel;
     }
 
-    if (register_new_container(id, image_id, runtime, host_spec, v2_spec, network_settings)) {
+    if (register_new_container(id, image_id, runtime, host_spec, v2_spec, network_settings, request)) {
         ERROR("Failed to register new container");
         cc = ISULAD_ERR_EXEC;
         goto umount_channel;
@@ -1622,6 +1654,7 @@ int container_create_cb(const container_create_request *request, container_creat
 
     EVENT("Event: {Object: %s, Type: Created %s}", id, name);
     (void)isulad_monitor_send_container_event(id, CREATE, -1, 0, NULL, NULL);
+
 #ifdef ENABLE_CRI_API_V1
     if (is_container_in_sandbox(request->sandbox)) {
         message.container_id = id;
@@ -1680,4 +1713,333 @@ pack_response:
     isula_libutils_free_log_prefix();
     malloc_trim(0);
     return (cc == ISULAD_SUCCESS) ? 0 : -1;
+    
+}
+
+
+/*
+ * Restore
+ * generate a new create request
+ * read checkpoint tar file -> new configurations
+ * call create function
+ */
+int load_checkpoint_config_files(const char *restore_archive, char **restore_target, oci_runtime_spec **ociconfig,
+    host_config **hostconfig, container_config_v2 **configv2, char **error)
+{
+    if (restore_archive == NULL || restore_target == NULL || ociconfig == NULL || hostconfig == NULL || configv2 == NULL) {
+        ERROR("Invalid input arguments");
+        if (error != NULL) {
+            *error = util_strdup_s("Invalid input arguments");
+        }
+        return -1;
+    }
+
+    int ret = 0;
+    __isula_auto_free char *rootDir = NULL;
+    __isula_auto_free char *errmsg = NULL;
+    __isula_auto_free parser_error perror = NULL;
+    __isula_auto_free char *config_path_tmp = NULL;
+    
+    struct parser_context ctx = {
+        .options = OPT_GEN_SIMPLIFY,
+        .errfile = NULL
+    };
+
+    rootDir = conf_get_isulad_rootdir();
+    if (rootDir == NULL) {
+        ERROR("Failed to get isulad rootdir");
+        if (error != NULL) {
+            *error = util_strdup_s("Failed to get isulad rootdir");
+        }
+        ret = -1;
+        goto out;
+    }
+
+    if (untar_checkpoint_files(restore_archive, rootDir, restore_target, &errmsg) != 0) {
+        ERROR("Failed to untar image %s, %s", restore_archive, errmsg);
+        if (error != NULL) {
+            *error = util_strdup_s(errmsg ? errmsg : "Failed to untar image");
+        }
+        ret = -1;
+        goto out;
+    }
+
+    config_path_tmp = util_path_join(*restore_target, OCI_CONFIG_JSON);
+    if (config_path_tmp == NULL) {
+        ERROR("Failed to get config path %s", OCI_CONFIG_JSON);
+        if (error != NULL) {
+            *error = util_strdup_s("Failed to get OCI config path");
+        }
+        ret = -1;
+        goto out;
+    }
+
+    *ociconfig = oci_runtime_spec_parse_file(config_path_tmp, &ctx, &perror);
+    if (*ociconfig == NULL) {
+        ERROR("Failed to parse OCI config file: %s", perror);
+        if (error != NULL) {
+            *error = util_strdup_s(perror ? perror : "Failed to parse OCI config file");
+        }
+        ret = -1;
+        goto free_out;
+    }
+    UTIL_FREE_AND_SET_NULL(config_path_tmp);
+
+    config_path_tmp = util_path_join(*restore_target, HOSTCONFIGJSON);
+    if (config_path_tmp == NULL) {
+        ERROR("Failed to get config path %s", HOSTCONFIGJSON);
+        if (error != NULL) {
+            *error = util_strdup_s("Failed to get HostConfig path");
+        }
+        ret = -1;
+        goto free_out;
+    }
+    *hostconfig = host_config_parse_file(config_path_tmp, &ctx, &perror);
+    if (*hostconfig == NULL) {
+        ERROR("Failed to parse HostConfig file: %s", perror);
+        if (error != NULL) {
+            *error = util_strdup_s(perror ? perror : "Failed to parse HostConfig file");
+        }
+        ret = -1;
+        goto free_out;
+    }
+    UTIL_FREE_AND_SET_NULL(config_path_tmp);
+
+    config_path_tmp = util_path_join(*restore_target, CONFIG_V2_JSON);
+    if (config_path_tmp == NULL) {
+        ERROR("Failed to get config path %s", CONFIG_V2_JSON);
+        if (error != NULL) {
+            *error = util_strdup_s("Failed to get ConfigV2 path");
+        }
+        ret = -1;
+        goto free_out;
+    }
+
+    *configv2 = container_config_v2_parse_file(config_path_tmp, &ctx, &perror);
+    if (*configv2 == NULL) {
+        ERROR("Failed to parse ConfigV2 file: %s", perror);
+        if (error != NULL) {
+            *error = util_strdup_s(perror ? perror : "Failed to parse ConfigV2 file");
+        }
+        ret = -1;
+        goto free_out;
+    }
+    UTIL_FREE_AND_SET_NULL(config_path_tmp);
+    goto out;
+
+free_out:
+    if (*ociconfig != NULL) {
+        free_oci_runtime_spec(*ociconfig);
+        *ociconfig = NULL;
+    }
+    if (*hostconfig != NULL) {
+        free_host_config(*hostconfig);
+        *hostconfig = NULL;
+    }
+    if (*configv2 != NULL) {
+        free_container_config_v2(*configv2);
+        *configv2 = NULL;
+    }
+
+out:
+    return ret;
+}
+
+static int extract_cmd(const char *customconfig_json, container_config *config) {
+    if (customconfig_json == NULL || config == NULL) {
+        ERROR("Invalid input.\n");
+        return -1;
+    }
+
+    parser_error err = NULL;
+    container_config *temp_config = NULL;
+
+    temp_config = container_config_parse_data(customconfig_json, NULL, &err);
+    if (temp_config == NULL) {
+        ERROR("Failed to parse customconfig JSON: %s", err);
+        free(err);
+        return -1;
+    }
+
+    if (temp_config->cmd == NULL || temp_config->cmd_len == 0) {
+        free(temp_config);
+        return 0;
+    }
+
+    config->cmd_len = temp_config->cmd_len;
+    config->cmd = (char **)malloc(config->cmd_len * sizeof(char *));
+    if (config->cmd == NULL) {
+        ERROR("Memory allocation failed.\n");
+        free(temp_config);
+        return -1;
+    }
+
+    for (size_t i = 0; i < config->cmd_len; i++) {
+        config->cmd[i] = strdup(temp_config->cmd[i]);
+        if (config->cmd[i] == NULL) {
+            ERROR("Memory allocation failed for cmd element.\n");
+            for (size_t j = 0; j < i; j++) {
+                free(config->cmd[j]);
+            }
+            free(config->cmd);
+            free(temp_config);
+            return -1;
+        }
+    }
+
+    free(temp_config);
+    return 0;
+}
+
+container_create_request* generate_create_container_request_restore(const container_create_request* request) {
+
+    container_create_request* restore_request = (container_create_request*)malloc(sizeof(container_create_request));
+    if (restore_request == NULL) {
+        ERROR("Request Out of memory");
+        return NULL;
+    }
+
+    char *restore_target = NULL;
+    oci_runtime_spec *oci_runtime_spec_dump = NULL;
+    host_config *host_config_dump = NULL;
+    container_config_v2 *container_config_v2_dump = NULL;
+    container_config *container_config_dump = NULL;
+
+    // 1. calloc memory
+    restore_target = (char *)util_common_calloc_s(sizeof(char));
+    oci_runtime_spec_dump = (oci_runtime_spec *)util_common_calloc_s(sizeof(oci_runtime_spec));
+    host_config_dump = (host_config *)util_common_calloc_s(sizeof(host_config));
+    container_config_v2_dump = (container_config_v2 *)util_common_calloc_s(sizeof(container_config_v2));
+
+    // Check if memory allocation was successful
+    if (restore_target == NULL || oci_runtime_spec_dump == NULL || host_config_dump == NULL || 
+        container_config_v2_dump == NULL) {
+        ERROR("Failed to allocate memory for configuration");
+        goto error_out;
+    }
+
+    // 2. load checkpoint config files
+    if (load_checkpoint_config_files(request->restore_archive, &restore_target, &oci_runtime_spec_dump,
+        &host_config_dump, &container_config_v2_dump, NULL) != 0) {
+        ERROR("Failed to load checkpoint config file");
+        goto error_out;
+    }
+    container_config_dump = container_config_v2_dump->common_config->config;
+    if (container_config_dump == NULL) {
+        ERROR("Failed to parse container config file");
+        goto error_out;
+    }
+
+    // 3. update custom_config
+    // request->customconfig, only CMD here
+    extract_cmd(request->customconfig, container_config_dump);
+
+    // 4. generate variables of container_create_request
+    restore_request->rootfs = NULL;
+    restore_request->restart = NULL;
+    restore_request->id = container_config_v2_dump->common_config->name;
+    restore_request->runtime = host_config_dump->runtime;
+    restore_request->image = util_strdup_s(container_config_v2_dump->common_config->image);
+    restore_request->restore_target = restore_target;
+    restore_target = NULL;
+    restore_request->restore_archive = request->restore_archive;
+    restore_request->restore_id = util_strdup_s(container_config_v2_dump->common_config->id);
+    restore_request->sandbox = NULL;
+
+    struct parser_context ctx = {
+        .options = OPT_GEN_SIMPLIFY,
+        .errfile = NULL
+    };
+
+    parser_error perror = NULL;
+    restore_request->customconfig = container_config_generate_json(container_config_dump, &ctx, &perror);
+    if (restore_request->customconfig == NULL) {
+        ERROR("Failed to generate custom config json: %s", perror);
+        free(perror);
+        goto error_out;
+    }
+
+    restore_request->hostconfig = host_config_generate_json(host_config_dump, &ctx, &perror);
+    if (restore_request->hostconfig == NULL) {
+        ERROR("Failed to generate host config json: %s", perror);
+        free(perror);
+        goto error_out;
+    }
+
+#ifdef ENABLE_NRI
+    restore_request->adjust = request->adjust;
+#endif
+
+    goto out;
+
+error_out:
+    free(oci_runtime_spec_dump);
+    free(host_config_dump);
+    free(container_config_v2_dump);
+    free(restore_request);
+    return NULL;
+
+out:
+    free(oci_runtime_spec_dump);
+    free(host_config_dump);
+    free(container_config_v2_dump);
+    return restore_request;
+}
+
+
+int container_restore_cb(const container_create_request *request, container_create_response **response) {
+    int ret = 0;
+    bool checkpointImageFlag = false;
+    container_create_request *restore_request = NULL;
+
+    if (request == NULL || response == NULL) {
+        ERROR("Invalid input parameters");
+        return -1;
+    }
+
+    if (*response == NULL) {
+        *response = util_common_calloc_s(sizeof(container_create_response));
+        if (*response == NULL) {
+            ERROR("Failed to allocate memory for create container response");
+            goto out;
+        }
+    }
+
+    // check if request->restore_archive exists
+    checkpointImageFlag = util_file_exists(request->restore_archive);
+    if (checkpointImageFlag) {
+        /* This might be a checkpoint image when image is a file. 
+         * Let's pass it to the checkpoint code.
+         */
+        DEBUG("%s is a file. Assuming it is a checkpoint archive", request->restore_archive);
+
+        restore_request = generate_create_container_request_restore(request);
+        if (restore_request == NULL) {
+            (*response)->cc = ISULAD_ERR_INPUT;
+            ERROR("Failed to generate create container request");
+            goto out;
+        }
+#ifdef ENABLE_NRI
+        restore_request->adjust = request->adjust;
+#endif
+    }
+
+    ret = container_create_cb(restore_request, response);
+    if (ret != 0) {
+        if ((*response)->errmsg != NULL) {
+            ERROR("Failed to call create container callback: %s", (*response)->errmsg);
+            goto out;
+        } else {
+            ERROR("Failed to call create container callback");
+        }
+        goto out;
+    }
+
+    pack_create_response(*response, restore_request->id, (*response)->cc);
+    goto out;
+
+out:
+    clean_checkpoint_files(restore_request->restore_target);
+    free(restore_request);
+    return ((*response)->cc == ISULAD_SUCCESS) ? 0 : -1;
 }

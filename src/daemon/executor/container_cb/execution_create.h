@@ -27,8 +27,11 @@ extern "C" {
 #endif
 
 int container_create_cb(const container_create_request *request, container_create_response **response);
+int container_restore_cb(const container_create_request *request, container_create_response **response);
 
 #ifdef __cplusplus
+int load_checkpoint_config_files(const char *restore_archive, char **restore_target, oci_runtime_spec **ociconfig,
+                         host_config **hostconfig, container_config_v2 **configv2, char **error)
 }
 #endif
 

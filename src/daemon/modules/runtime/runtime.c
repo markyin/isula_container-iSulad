@@ -51,6 +51,8 @@ static const struct rt_ops g_lcr_rt_ops = {
     .rt_rebuild_config = rt_lcr_rebuild_config,
     .rt_read_pid_ppid_info = rt_lcr_read_pid_ppid_info,
     .rt_detect_process = rt_lcr_detect_process,
+    .rt_checkpoint = rt_lcr_checkpoint,
+    .rt_restore = rt_lcr_restore,
 };
 #endif
 
@@ -75,6 +77,8 @@ static const struct rt_ops g_isula_rt_ops = {
     .rt_rebuild_config = rt_isula_rebuild_config,
     .rt_read_pid_ppid_info = rt_isula_read_pid_ppid_info,
     .rt_detect_process = rt_isula_detect_process,
+    .rt_checkpoint = rt_isula_checkpoint,
+    .rt_restore = rt_isula_restore,
 };
 
 #ifdef ENABLE_SHIM_V2
@@ -440,6 +444,54 @@ int runtime_update(const char *name, const char *runtime, const rt_update_params
     }
 
     ret = ops->rt_update(name, runtime, params);
+
+out:
+    return ret;
+}
+
+int runtime_checkpoint(const char *name, const char *runtime, const rt_checkpoint_params_t *params)
+{
+    int ret = 0;
+    const struct rt_ops *ops = NULL;
+
+    if (name == NULL || runtime == NULL || params == NULL) {
+        ERROR("Invalid arguments for runtime checkpoint");
+        ret = -1;
+        goto out;
+    }
+
+    ops = rt_ops_query(runtime);
+    if (ops == NULL) {
+        ERROR("Failed to get runtime ops");
+        ret = -1;
+        goto out;
+    }
+
+    ret = ops->rt_checkpoint(name, runtime, params);
+
+out:
+    return ret;
+}
+
+int runtime_restore(const char *name, const char *runtime, const rt_create_params_t *params, pid_ppid_info_t *pid_info)
+{
+    int ret = 0;
+    const struct rt_ops *ops = NULL;
+
+    if (name == NULL || runtime == NULL || params == NULL || pid_info == NULL) {
+        ERROR("Invalid arguments for runtime restore");
+        ret = -1;
+        goto out;
+    }
+
+    ops = rt_ops_query(runtime);
+    if (ops == NULL) {
+        ERROR("Failed to get runtime ops");
+        ret = -1;
+        goto out;
+    }
+
+    ret = ops->rt_restore(name, runtime, params, pid_info);
 
 out:
     return ret;

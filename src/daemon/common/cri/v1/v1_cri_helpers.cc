@@ -27,12 +27,15 @@
 #include "v1_cri_security_context.h"
 #include "cri_helpers.h"
 #include "cri_constants.h"
+#include "checkpoint_common.h"
 #include "cxxutils.h"
 #include "path.h"
 #include "utils.h"
+#include "utils_file.h"
 #include "service_container_api.h"
 #include "isulad_config.h"
 #include "sha256.h"
+#include "util_archive.h"
 #include "v1_naming.h"
 #ifdef ENABLE_CDI
 #include "cdi_operate_api.h"
@@ -449,6 +452,24 @@ void ApplySandboxSecurityContextToHostConfig(const runtime::v1::LinuxSandboxSecu
     }
 }
 
+auto LoadCheckpointConfigFiles(const std::string &image, char **restore_target, oci_runtime_spec **ociconfig,
+                               host_config **hostconfig, container_config_v2 **configv2, Errors &error) -> int
+{
+    int ret = 0;
+    __isula_auto_free char *errmsg { nullptr };
+
+    ret = load_checkpoint_config_files(image.c_str(), restore_target, ociconfig, hostconfig, configv2, &errmsg);
+
+    if (ret != 0) {
+        if (errmsg != nullptr) {
+            error.SetError(errmsg);
+        } else {
+            error.SetError("Unknown error occurred while loading checkpoint files.");
+        }
+    }
+
+    return ret;
+}
 void PackContainerImageToStatus(
     container_inspect *inspect, std::unique_ptr<runtime::v1::ContainerStatus> &contStatus, Errors &error)
 {

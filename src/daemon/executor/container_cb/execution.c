@@ -1212,6 +1212,8 @@ void container_callback_init(service_container_callback_t *cb)
     cb->remove = container_delete_cb;
     cb->update_network_settings = container_update_network_settings_cb;
 
+    cb->restore = container_restore_cb;
+
     container_information_callback_init(cb);
     container_stream_callback_init(cb);
     container_extend_callback_init(cb);

@@ -956,3 +956,15 @@ int rt_lcr_detect_process(const char *name, const char *runtime, const rt_detect
 {
     return util_process_alive(params->pid, params->start_time) ? 0 : -1;
 }
+
+int rt_lcr_checkpoint(const char *id, const char *runtime, const rt_checkpoint_params_t *params)
+{
+    ERROR("rt_lcr_checkpoint not impl");
+    return -1;
+}
+
+int rt_lcr_restore(const char *id, const char *runtime, const rt_create_params_t *params, pid_ppid_info_t *pid_info)
+{
+    ERROR("rt_lcr_restore not impl");
+    return -1;
+}
