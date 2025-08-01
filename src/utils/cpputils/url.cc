@@ -517,7 +517,7 @@ std::string ResolvePath(const std::string &base, const std::string &ref)
     for (auto it = dst.begin(); it != dst.end(); ++it) {
         ret += (*it + ((it + 1 != dst.end()) ? "/" : ""));
     }
-    if (ret.at(0) == '/') {
+    if (ret.size() > 0 && ret.at(0) == '/') {
         ret.erase(ret.begin());
     }
     return "/" + ret;
