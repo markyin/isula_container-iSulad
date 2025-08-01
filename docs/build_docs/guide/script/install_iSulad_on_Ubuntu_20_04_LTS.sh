@@ -31,7 +31,9 @@ mkdir -p $BUILD_DIR
 
 # build lxc
 cd $BUILD_DIR
-git clone https://gitee.com/src-openeuler/lxc.git
+git clone https://gitee.com/src-openeuler/lxc.git --branch=openEuler-22.03-LTS --depth 1
+# git clone https://gitee.com/src-openeuler/lxc.git
+
 cd lxc
 git config --global --add safe.directory $BUILD_DIR/lxc/lxc-5.0.2
 ./apply-patches
@@ -43,7 +45,7 @@ make install
 
 # build lcr
 cd $BUILD_DIR
-git clone https://gitee.com/openeuler/lcr.git
+git clone https://gitee.com/openeuler/lcr.git --branch=stable-v2.0.x --depth 1
 cd lcr
 mkdir build
 cd build
@@ -53,7 +55,7 @@ make install
 
 # build and install clibcni
 cd $BUILD_DIR
-git clone https://gitee.com/openeuler/clibcni.git
+git clone https://gitee.com/openeuler/clibcni.git --branch=stable-v2.0.x --depth 1
 cd clibcni
 mkdir build
 cd build
@@ -63,7 +65,7 @@ make install
 
 # build and install iSulad
 cd $BUILD_DIR
-git clone https://gitee.com/openeuler/iSulad.git
+git clone https://gitee.com/openeuler/iSulad.git --branch=stable-v2.0.x --depth 1
 cd iSulad
 mkdir build
 cd build
