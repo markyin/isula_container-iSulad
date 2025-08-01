@@ -350,7 +350,7 @@ function clang_tidy_check() {
 ================================================================================================="
     local start_time=$(date +%s)
     if [[ ! -f ${CURRENT_PATH}/../compile_commands.json ]]; then
-        echo "compile_commands.json file not found in project root dirctory, generating..."
+        echo "compile_commands.json file not found in project root directory, generating..."
         mkdir -p ${CURRENT_PATH}/../build
         cd ${CURRENT_PATH}/../build
         cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON ../
@@ -415,7 +415,7 @@ function clang_tidy_fix() {
 ================================================================================================="
     local start_time=$(date +%s)
     if [[ ! -f ${CURRENT_PATH}/../compile_commands.json ]]; then
-        echo "compile_commands.json file not found in project root dirctory, generating..."
+        echo "compile_commands.json file not found in project root directory, generating..."
         mkdir -p ${CURRENT_PATH}/../build
         cd ${CURRENT_PATH}/../build
         cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=ON ../
